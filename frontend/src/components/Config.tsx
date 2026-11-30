@@ -35,20 +35,11 @@ export function Config({
         if (nodeLabel === "AI Extractor" && fieldKey === "apikey") {
             return credentials.geminiApiKey || credentials.groqApiKey ? "Saved AI API key in Credentials tab" : null
         }
-        if ((nodeLabel === "Send Email" || nodeLabel === "Email") && fieldKey === "apiKey") {
-            return credentials.brevoApiKey ? "Saved Brevo API key in Credentials tab" : null
-        }
-        if ((nodeLabel === "Web Search" || nodeLabel === "Tavily Search") && (fieldKey === "apiKey" || fieldKey === "apikey")) {
-            return credentials.tavilyApiKey ? "Saved Tavily API key in Credentials tab" : null
-        }
         if ((nodeLabel === "Telegram Bot" || nodeLabel === "Telegram") && fieldKey === "botToken") {
             return credentials.telegramBotToken ? "Saved Telegram Bot Token in Credentials tab" : null
         }
-        if (nodeLabel === "Notion" && fieldKey === "apiKey") {
-            return credentials.notionApiKey ? "Saved Notion Secret in Credentials tab" : null
-        }
-        if (nodeLabel === "Notion" && fieldKey === "databaseId") {
-            return credentials.notionDatabaseId ? "Saved Notion Database ID in Credentials tab" : null
+        if (nodeLabel === "Notion" && (fieldKey === "pageUrl" || fieldKey === "databaseId")) {
+            return credentials.notionConnected || credentials.notionApiKey ? "Notion connected in Credentials panel" : null
         }
         if (nodeLabel === "Database Query" && fieldKey === "connectionString") {
             return credentials.mongoUri ? "Saved MongoDB URI in Credentials tab" : null
@@ -197,9 +188,9 @@ export function Config({
                                         execution.output !== null &&
                                         (execution.output as any).simulated === true && (
                                             <div className="mb-2 rounded bg-amber-50 border border-amber-200 p-2 text-xs text-amber-800">
-                                                <strong>⚠️ Dry-run Simulation:</strong> No live email was dispatched. A Brevo API key was not detected by the backend during this run.
+                                                <strong>⚠️ Dry-run Simulation:</strong> No live email was dispatched. BREVO_API_KEY was not configured in the backend .env file.
                                                 <p className="mt-1 text-[11px] text-amber-700">
-                                                    Ensure the backend server is restarted so it loads the updated code, and your Brevo API key is saved in the Credentials tab.
+                                                    Add <code>BREVO_API_KEY</code> to <code>backend/.env</code> to dispatch live emails from <code>webflow.orchestrator@gmail.com</code>.
                                                 </p>
                                             </div>
                                         )}

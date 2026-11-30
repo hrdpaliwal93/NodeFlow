@@ -29,13 +29,14 @@ export interface ExecutionResultSummary {
 export interface WorkflowCredentials {
   geminiApiKey?: string;
   groqApiKey?: string;
-  tavilyApiKey?: string;
-  brevoApiKey?: string;
   telegramBotToken?: string;
   notionApiKey?: string;
   notionDatabaseId?: string;
   mongoUri?: string;
-  [key: string]: string | undefined;
+  notionConnected?: boolean;
+  notionWorkspaceName?: string;
+  notionWorkspaceIcon?: string;
+  [key: string]: string | boolean | undefined;
 }
 
 interface WorkflowState {
@@ -43,6 +44,7 @@ interface WorkflowState {
   nodes: Nodedefine[];
   edges: Edge[];
   credentials: WorkflowCredentials;
+  isLoadingCredentials: boolean;
   workflowId: string | null;
   workflowTitle: string;
   selectedNodeId: string | null;
@@ -55,6 +57,9 @@ interface WorkflowState {
 
   setAuth: (token: string, username: string) => void;
   logout: () => void;
+  fetchCredentials: () => Promise<void>;
+  saveCredentialsToBackend: (creds: Partial<WorkflowCredentials>) => Promise<void>;
+  disconnectNotion: () => Promise<void>;
   fetchnodes: () => Promise<void>;
   addnodes: (cat: string, label: string) => void;
   updateNodeConfig: (nodeId: string, config: Record<string, string>) => void;
@@ -94,13 +99,15 @@ export const useWorkflowstore = create<WorkflowState>()(
       credentials: {
         geminiApiKey: "",
         groqApiKey: "",
-        tavilyApiKey: "",
-        brevoApiKey: "",
         telegramBotToken: "",
         notionApiKey: "",
         notionDatabaseId: "",
         mongoUri: "",
+        notionConnected: false,
+        notionWorkspaceName: "",
+        notionWorkspaceIcon: "",
       },
+      isLoadingCredentials: false,
       workflowId: null,
       workflowTitle: "New Workflow",
       selectedNodeId: null,
@@ -110,6 +117,58 @@ export const useWorkflowstore = create<WorkflowState>()(
       statusMessage: null,
       token: typeof window !== "undefined" ? localStorage.getItem("token") : null,
       username: typeof window !== "undefined" ? localStorage.getItem("username") : null,
+
+      fetchCredentials: async () => {
+        const token = get().token || (typeof window !== "undefined" ? localStorage.getItem("token") : null)
+        if (!token) return
+        try {
+          set({ isLoadingCredentials: true })
+          const res = await axios.get(`${API_BASE}/credentials`, {
+            headers: { Authorization: `Bearer ${token}` }
+          })
+          if (res.data?.success && res.data?.credentials) {
+            set({ credentials: res.data.credentials })
+          }
+        } catch (err) {
+          console.error("Failed to load user credentials:", err)
+        } finally {
+          set({ isLoadingCredentials: false })
+        }
+      },
+
+      saveCredentialsToBackend: async (creds: Partial<WorkflowCredentials>) => {
+        const token = get().token || (typeof window !== "undefined" ? localStorage.getItem("token") : null)
+        if (!token) {
+          throw new Error("Please log in to save credentials.")
+        }
+        const res = await axios.put(`${API_BASE}/credentials`, creds, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+        if (res.data?.success && res.data?.credentials) {
+          set({ credentials: res.data.credentials })
+        }
+      },
+
+      disconnectNotion: async () => {
+        const token = get().token || (typeof window !== "undefined" ? localStorage.getItem("token") : null)
+        if (!token) return
+        try {
+          await axios.delete(`${API_BASE}/credentials/notion`, {
+            headers: { Authorization: `Bearer ${token}` }
+          })
+          set((state) => ({
+            credentials: {
+              ...state.credentials,
+              notionApiKey: "",
+              notionConnected: false,
+              notionWorkspaceName: "",
+              notionWorkspaceIcon: "",
+            }
+          }))
+        } catch (err) {
+          console.error("Failed to disconnect Notion:", err)
+        }
+      },
 
       setCredential: (key: string, value: string) => {
         set((state) => ({
@@ -134,12 +193,13 @@ export const useWorkflowstore = create<WorkflowState>()(
           credentials: {
             geminiApiKey: "",
             groqApiKey: "",
-            tavilyApiKey: "",
-            brevoApiKey: "",
             telegramBotToken: "",
             notionApiKey: "",
             notionDatabaseId: "",
             mongoUri: "",
+            notionConnected: false,
+            notionWorkspaceName: "",
+            notionWorkspaceIcon: "",
           },
         })
       },
@@ -147,13 +207,42 @@ export const useWorkflowstore = create<WorkflowState>()(
       setAuth: (token: string, username: string) => {
         localStorage.setItem("token", token)
         localStorage.setItem("username", username)
-        set({ token, username })
+        set({
+          token,
+          username,
+          credentials: {
+            geminiApiKey: "",
+            groqApiKey: "",
+            telegramBotToken: "",
+            notionApiKey: "",
+            notionDatabaseId: "",
+            mongoUri: "",
+            notionConnected: false,
+            notionWorkspaceName: "",
+            notionWorkspaceIcon: "",
+          }
+        })
+        get().fetchCredentials().catch(() => {})
       },
 
       logout: () => {
         localStorage.removeItem("token")
         localStorage.removeItem("username")
-        set({ token: null, username: null })
+        set({
+          token: null,
+          username: null,
+          credentials: {
+            geminiApiKey: "",
+            groqApiKey: "",
+            telegramBotToken: "",
+            notionApiKey: "",
+            notionDatabaseId: "",
+            mongoUri: "",
+            notionConnected: false,
+            notionWorkspaceName: "",
+            notionWorkspaceIcon: "",
+          }
+        })
       },
 
       fetchnodes: async () => {
@@ -292,6 +381,17 @@ export const useWorkflowstore = create<WorkflowState>()(
         const { nodes, edges, isRunning } = get()
         if (isRunning) return null
 
+        const token = get().token || (typeof window !== "undefined" ? localStorage.getItem("token") : null)
+        if (!token) {
+          set({
+            statusMessage: {
+              type: "error",
+              text: "Authentication required: Please log in to execute workflows.",
+            },
+          })
+          return null
+        }
+
         const triggerNode = nodes.find((n) => n.type === "trigger")
         if (!triggerNode) {
           set({
@@ -364,24 +464,13 @@ export const useWorkflowstore = create<WorkflowState>()(
             if (!cfg.apikey) {
               cfg.apikey = credentials.geminiApiKey || credentials.groqApiKey || ""
             }
-          } else if (label === "Send Email" || label === "Email") {
-            if (!cfg.apiKey && credentials.brevoApiKey) {
-              cfg.apiKey = credentials.brevoApiKey
-            }
-          } else if (label === "Web Search" || label === "Tavily Search") {
-            if (!cfg.apiKey && !cfg.apikey && credentials.tavilyApiKey) {
-              cfg.apiKey = credentials.tavilyApiKey
-            }
           } else if (label === "Telegram Bot" || label === "Telegram") {
             if (!cfg.botToken && credentials.telegramBotToken) {
               cfg.botToken = credentials.telegramBotToken
             }
           } else if (label === "Notion") {
-            if (!cfg.apiKey && credentials.notionApiKey) {
-              cfg.apiKey = credentials.notionApiKey
-            }
-            if (!cfg.databaseId && credentials.notionDatabaseId) {
-              cfg.databaseId = credentials.notionDatabaseId
+            if (!cfg.pageUrl && !cfg.databaseId && credentials.notionDatabaseId) {
+              cfg.pageUrl = String(credentials.notionDatabaseId)
             }
           } else if (label === "Database Query") {
             if (!cfg.connectionString && credentials.mongoUri) {
@@ -578,7 +667,6 @@ export const useWorkflowstore = create<WorkflowState>()(
         edges: state.edges,
         workflowId: state.workflowId,
         workflowTitle: state.workflowTitle,
-        credentials: state.credentials,
       }),
     }
   )

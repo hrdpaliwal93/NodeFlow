@@ -97,7 +97,7 @@ export function TriggerNode({ data }: NodeProps<Nodedefine>) {
                     e.stopPropagation();
                     void runWorkflow();
                 }}
-                className="nodrag mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-indigo-600 px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+                className="nodrag mt-2 flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[#5138FF] px-2.5 py-1 text-xs font-semibold text-white transition hover:bg-[#432DE0] disabled:cursor-not-allowed disabled:opacity-60 shadow-xs"
             >
                 {execution?.status === 'executing' ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose'
 import vm from 'node:vm'
 import { BrevoClient } from '@getbrevo/brevo'
+import { Client as NotionClient } from '@notionhq/client'
 
 export interface WorkflowNode {
     id: string;
@@ -628,19 +629,14 @@ async function executeNode(
         }
 
         const brevoApiKey = (
-            config["apiKey"] ??
-            config["brevoApiKey"] ??
-            config["brevo_api_key"] ??
-            credentials?.["brevoApiKey"] ??
-            credentials?.["apiKey"] ??
             process.env["BREVO_API_KEY"] ??
             ""
         ).trim();
 
-        const senderEmail = "webflow.orchestrator@gmail.com";
-        const senderName = "Workflow Orchestrator";
+        const senderEmail = process.env["BREVO_SENDER_EMAIL"] || "webflow.orchestrator@gmail.com";
+        const senderName = process.env["BREVO_SENDER_NAME"] || "Workflow Orchestrator";
 
-        console.log(`[Send Email] Target: "${to}" | Subject: "${subject}" | Provider: ${brevoApiKey ? "Brevo (Live)" : "Simulated Dry-Run"}`);
+        console.log(`[Send Email] Target: "${to}" | Subject: "${subject}" | Provider: ${brevoApiKey ? "Brevo (System Platform)" : "Simulated Dry-Run"}`);
 
         if (!to || !subject) {
             throw new Error("Send Email node requires recipient ('to') and 'subject' fields.");
@@ -904,14 +900,11 @@ async function executeNode(
         }
 
         const apiKey = (
-            config["apiKey"] ??
-            config["apikey"] ??
-            credentials?.["tavilyApiKey"] ??
             process.env["TAVILY_API_KEY"] ??
             ""
         ).trim();
         if (!apiKey) {
-            throw new Error("Tavily API key is missing. Please provide it in node settings, the Credentials tab, or set TAVILY_API_KEY in backend .env.");
+            throw new Error("Tavily API key is not configured on the server. Please set TAVILY_API_KEY in backend .env.");
         }
 
         const searchDepth = (config["searchDepth"] ?? "basic").trim();
@@ -1034,96 +1027,145 @@ async function executeNode(
 
     if (label === "Notion") {
         const apiKey = (
-            config["apiKey"] ??
             credentials?.["notionApiKey"] ??
             process.env["NOTION_API_KEY"] ??
+            config["apiKey"] ??
             ""
         ).trim();
-        const rawTargetId = interpolateTemplate(
-            config["databaseId"] ?? config["pageId"] ?? credentials?.["notionDatabaseId"] ?? "",
+
+        if (!apiKey) {
+            throw new Error("Notion is not connected. Please connect your Notion account in the Credentials panel");
+        }
+
+        const rawTarget = interpolateTemplate(
+            config["pageUrl"] ?? config["databaseId"] ?? config["pageId"] ?? credentials?.["notionDatabaseId"] ?? "",
             prevOutput
         ).trim();
+
+        if (!rawTarget) {
+            throw new Error("Notion node requires a Page URL or ID (provide in node config or Credentials panel).");
+        }
+
+        let cleanId = rawTarget;
+        const urlMatch = rawTarget.match(/([a-f0-9]{32}|[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})/i);
+        if (urlMatch) {
+            const rawHex = urlMatch[1]!.replace(/-/g, "").toLowerCase();
+            cleanId = `${rawHex.slice(0, 8)}-${rawHex.slice(8, 12)}-${rawHex.slice(12, 16)}-${rawHex.slice(16, 20)}-${rawHex.slice(20)}`;
+        }
+
+        const action = (config["action"] ?? config["targetType"] ?? "append").toLowerCase();
         const title = interpolateTemplate(config["title"] ?? "Workflow Output", prevOutput).trim() || "Workflow Output";
         const rawContent = config["content"] ?? "";
         const contentText = rawContent.trim()
             ? interpolateTemplate(rawContent, prevOutput)
             : extractReadableText(prevOutput);
 
-        if (!apiKey) {
-            throw new Error("Notion node requires an API key / Integration Secret (provide in node config, Credentials tab, or NOTION_API_KEY in backend .env).");
+        const notion = new NotionClient({ auth: apiKey });
+
+        const chunks: string[] = [];
+        if (contentText.trim()) {
+            const lines = contentText.split("\n");
+            for (const line of lines) {
+                if (!line.trim()) continue;
+                for (let i = 0; i < line.length; i += 2000) {
+                    chunks.push(line.slice(i, i + 2000));
+                }
+            }
         }
-        if (!rawTargetId) {
-            throw new Error("Notion node requires a Database ID or Page ID (provide in node config or Credentials tab).");
+        if (chunks.length === 0 && contentText) {
+            chunks.push(contentText.slice(0, 2000));
         }
 
-        let cleanId = rawTargetId;
-        const urlMatch = rawTargetId.match(/([a-f0-9]{32}|[a-f0-9-]{36})/i);
-        if (urlMatch) {
-            cleanId = urlMatch[1]!;
-        }
-
-        const isDatabase = (config["targetType"] ?? "database") === "database";
-        const parentPayload = isDatabase
-            ? { database_id: cleanId }
-            : { page_id: cleanId };
-
-        const payload: Record<string, unknown> = {
-            parent: parentPayload,
-            properties: {
-                title: [
+        const blocks = chunks.map((chunk) => ({
+            object: "block" as const,
+            type: "paragraph" as const,
+            paragraph: {
+                rich_text: [
                     {
-                        type: "text",
-                        text: { content: title.slice(0, 2000) },
+                        type: "text" as const,
+                        text: { content: chunk },
                     },
                 ],
             },
-        };
+        }));
 
-        if (contentText.trim()) {
-            payload["children"] = [
-                {
-                    object: "block",
-                    type: "paragraph",
-                    paragraph: {
-                        rich_text: [
-                            {
-                                type: "text",
-                                text: { content: contentText.slice(0, 2000) },
-                            },
-                        ],
+        if (action === "database") {
+            try {
+                const created = await notion.pages.create({
+                    parent: { database_id: cleanId },
+                    properties: {
+                        title: {
+                            title: [{ type: "text", text: { content: title.slice(0, 2000) } }],
+                        },
                     },
-                },
-            ];
+                    children: blocks.length > 0 ? (blocks as any) : undefined,
+                });
+                return {
+                    output: {
+                        success: true,
+                        action: "database_entry_created",
+                        pageId: created.id,
+                        url: (created as any).url,
+                        title,
+                    },
+                };
+            } catch (err: any) {
+                throw new Error(`Notion SDK error (database item): ${err.message || err}`);
+            }
         }
 
-        const res = await fetchWithTimeout(
-            "https://api.notion.com/v1/pages",
-            {
-                method: "POST",
-                headers: {
-                    Authorization: `Bearer ${apiKey}`,
-                    "Notion-Version": "2022-06-28",
-                    "Content-Type": "application/json",
-                },
-                body: JSON.stringify(payload),
-            },
-            20000
-        );
-
-        const text = await res.text();
-        const parsed = safeParseJson(text);
-        if (!res.ok) {
-            throw new Error(`Notion API error (${res.status}): ${text}`);
+        if (action === "child_page" || action === "subpage" || action === "create_page") {
+            try {
+                const created = await notion.pages.create({
+                    parent: { page_id: cleanId },
+                    properties: {
+                        title: {
+                            title: [{ type: "text", text: { content: title.slice(0, 2000) } }],
+                        },
+                    },
+                    children: blocks.length > 0 ? (blocks as any) : undefined,
+                });
+                return {
+                    output: {
+                        success: true,
+                        action: "child_page_created",
+                        pageId: created.id,
+                        url: (created as any).url,
+                        title,
+                    },
+                };
+            } catch (err: any) {
+                throw new Error(`Notion SDK error (child page): ${err.message || err}`);
+            }
         }
 
-        return {
-            output: {
-                success: true,
-                pageId: parsed?.["id"],
-                url: parsed?.["url"],
-                title,
-            },
-        };
+        // Default action: Append content blocks to existing Notion page
+        try {
+            if (blocks.length === 0) {
+                blocks.push({
+                    object: "block" as const,
+                    type: "paragraph" as const,
+                    paragraph: {
+                        rich_text: [{ type: "text" as const, text: { content: "(empty content)" } }],
+                    },
+                });
+            }
+            await notion.blocks.children.append({
+                block_id: cleanId,
+                children: blocks as any,
+            });
+            return {
+                output: {
+                    success: true,
+                    action: "content_appended_to_page",
+                    pageId: cleanId,
+                    blocksAdded: blocks.length,
+                    timestamp: new Date().toISOString(),
+                },
+            };
+        } catch (err: any) {
+            throw new Error(`Notion SDK error (append to page): ${err.message || err}`);
+        }
     }
 
     if (label === "AI Extractor") {

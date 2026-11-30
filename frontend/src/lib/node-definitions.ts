@@ -198,11 +198,6 @@ export const configSchema: Record<string, Record<string, ConfigFieldSchema>> = {
             placeholder: "Search topic or query (supports {{prev}})",
             defaultValue: "",
         },
-        apiKey: {
-            type: "input",
-            placeholder: "Tavily API key (tvly-...) — leave blank if set in backend .env",
-            defaultValue: "",
-        },
         searchDepth: {
             type: "select",
             defaultValue: "basic",
@@ -384,27 +379,23 @@ export const configSchema: Record<string, Record<string, ConfigFieldSchema>> = {
         },
     },
     "Notion": {
-        apiKey: {
+        pageUrl: {
             type: "input",
-            placeholder: "secret_... or ntn_... Notion API key (or set in backend .env)",
+            placeholder: "Notion Page URL or ID (paste page URL or database ID)",
             defaultValue: "",
         },
-        targetType: {
+        action: {
             type: "select",
-            defaultValue: "database",
+            defaultValue: "append",
             options: [
-                { value: "database", label: "Database Item (database_id)" },
-                { value: "page", label: "Subpage under Page (page_id)" },
+                { value: "append", label: "Append Content to Page" },
+                { value: "subpage", label: "Create Child Page" },
+                { value: "database", label: "Create Database Item" },
             ],
-        },
-        databaseId: {
-            type: "input",
-            placeholder: "Database ID or Page ID (or paste Notion URL)",
-            defaultValue: "",
         },
         title: {
             type: "input",
-            placeholder: "Page title (supports {{prev}})",
+            placeholder: "Page title (for new page or database item)",
             defaultValue: "Workflow Result",
         },
         content: {

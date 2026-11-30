@@ -16,6 +16,7 @@
   "type": "module",
   "dependencies": {
     "@getbrevo/brevo": "^6.2.0",
+    "@notionhq/client": "^5.32.0",
     "@types/cors": "^2.8.19",
     "@types/express": "^5.0.6",
     "@types/jsonwebtoken": "^9.0.10",

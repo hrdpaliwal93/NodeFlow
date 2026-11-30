@@ -30,7 +30,23 @@ const nodeDefineSchema = new mongoose.Schema({
     
 })
 
+const credentialSchema = new mongoose.Schema({
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, unique: true },
+    geminiApiKey: { type: String, default: "" },
+    groqApiKey: { type: String, default: "" },
+    telegramBotToken: { type: String, default: "" },
+    notionApiKey: { type: String, default: "" },
+    notionDatabaseId: { type: String, default: "" },
+    mongoUri: { type: String, default: "" },
+    notionConnected: { type: Boolean, default: false },
+    notionWorkspaceName: { type: String, default: "" },
+    notionWorkspaceIcon: { type: String, default: "" },
+    notionBotId: { type: String, default: "" },
+    extra: { type: Schema.Types.Mixed, default: {} },
+}, { timestamps: true })
+
 
 export const userModel = mongoose.model("User", userSchema)
 export const nodeModel = mongoose.model("Nodes", nodeDefineSchema)
 export const workflowModel = mongoose.model("workflows", workflowSchema)
+export const credentialModel = mongoose.model("Credential", credentialSchema)

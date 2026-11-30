@@ -52,7 +52,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
       }
 
       setAuth(loginRes.data.token, loginRes.data.username || trimmedUser)
-      navigate('/')
+      navigate('/workflows')
     } catch (err: unknown) {
       const axiosErr = err as { response?: { data?: { message?: string } }; message?: string }
       setError(axiosErr?.response?.data?.message || axiosErr?.message || 'Authentication failed.')
@@ -110,7 +110,7 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
             </div>
           )}
 
-          <Button type="submit" className="w-full" disabled={loading}>
+          <Button type="submit" className="w-full bg-[#5138FF] hover:bg-[#432DE0] text-white font-semibold rounded-xl shadow-xs" disabled={loading}>
             {loading ? (isSignup ? 'Creating account...' : 'Logging in...') : isSignup ? 'Sign up' : 'Login'}
           </Button>
         </form>
@@ -119,14 +119,14 @@ export function AuthForm({ mode }: { mode: 'login' | 'signup' }) {
           {isSignup ? (
             <>
               Already have an account?{' '}
-              <Link to="/login" className="font-medium text-indigo-600 hover:underline">
+              <Link to="/login" className="font-semibold text-[#5138FF] hover:underline">
                 Login
               </Link>
             </>
           ) : (
             <>
               Don&apos;t have an account?{' '}
-              <Link to="/signup" className="font-medium text-indigo-600 hover:underline">
+              <Link to="/signup" className="font-semibold text-[#5138FF] hover:underline">
                 Sign up
               </Link>
             </>

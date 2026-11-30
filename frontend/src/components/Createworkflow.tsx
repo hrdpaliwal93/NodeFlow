@@ -39,6 +39,8 @@ export default function Createworkflow() {
   const statusMessage = useWorkflowstore((state) => state.statusMessage);
   const setStatusMessage = useWorkflowstore((state) => state.setStatusMessage);
   const open = useWorkflowstore((state) => state.open);
+  const fetchCredentials = useWorkflowstore((state) => state.fetchCredentials);
+  const token = useWorkflowstore((state) => state.token);
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId) ?? null;
 
@@ -46,7 +48,39 @@ export default function Createworkflow() {
     fetchnodes().catch((err) => {
       console.error('Failed to fetch node definitions:', err);
     });
-  }, [fetchnodes]);
+    if (token) {
+      fetchCredentials().catch((err) => {
+        console.error('Failed to fetch user credentials:', err);
+      });
+    }
+  }, [fetchnodes, fetchCredentials, token]);
+
+  useEffect(() => {
+    const handleMessage = (e: MessageEvent) => {
+      if (e.data?.type === 'NOTION_AUTH_SUCCESS') {
+        fetchCredentials().catch(() => {});
+        setStatusMessage({
+          type: 'success',
+          text: `Notion workspace "${e.data.workspace || 'Workspace'}" connected successfully!`,
+        });
+      }
+    };
+    window.addEventListener('message', handleMessage);
+    return () => window.removeEventListener('message', handleMessage);
+  }, [fetchCredentials, setStatusMessage]);
+
+  useEffect(() => {
+    if (searchParams.get('notion') === 'connected') {
+      fetchCredentials().catch(() => {});
+      setStatusMessage({
+        type: 'success',
+        text: 'Notion connected successfully!',
+      });
+      const newParams = new URLSearchParams(searchParams);
+      newParams.delete('notion');
+      setSearchParams(newParams);
+    }
+  }, [searchParams, fetchCredentials, setStatusMessage, setSearchParams]);
 
   useEffect(() => {
     const idFromUrl = searchParams.get('id');
@@ -86,39 +120,85 @@ export default function Createworkflow() {
 
   return (
     <div className="flex h-[calc(100vh-65px)] w-screen flex-col">
-      <div className="flex flex-wrap items-center gap-3 border-b bg-white px-4 py-2">
-        <Triggersheet />
-        <CredentialsSheet />
+      {/* Refined NodeFlow Top Toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-white px-5 py-2.5 shadow-2xs">
+        {/* Left: Navigation & Workflow Title */}
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={() => window.location.href = '/workflows'}
+            className="flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 transition cursor-pointer"
+            title="Back to workflows"
+          >
+            ←
+          </button>
 
-        <input
-          type="text"
-          value={workflowTitle}
-          onChange={(e) => setWorkflowTitle(e.target.value)}
-          placeholder="Workflow title"
-          className="h-9 rounded-md border border-input bg-background px-3 text-sm shadow-sm"
-        />
+          <div className="flex items-center gap-2">
+            <input
+              type="text"
+              value={workflowTitle}
+              onChange={(e) => setWorkflowTitle(e.target.value)}
+              placeholder="Untitled Workflow"
+              className="h-8.5 rounded-lg border border-slate-200 bg-slate-50/50 px-3 text-xs font-bold text-slate-900 shadow-2xs focus:border-[#5138FF] focus:bg-white focus:outline-hidden min-w-[180px] max-w-[280px]"
+            />
+            <span
+              className={`rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                workflowId
+                  ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                  : 'border-slate-200 bg-slate-100 text-slate-500'
+              }`}
+            >
+              {workflowId ? 'Saved' : 'Draft'}
+            </span>
+          </div>
+        </div>
 
-        <Button variant="default" onClick={handleSave} disabled={isSaving}>
-          {isSaving ? 'Saving...' : workflowId ? 'Update Workflow' : 'Save Workflow'}
-        </Button>
-
-        <Button variant="secondary" onClick={() => void runWorkflow()} disabled={isRunning || nodes.length === 0}>
-          {isRunning ? 'Running...' : 'Run Workflow'}
-        </Button>
-
-        <Button variant="outline" onClick={handleClear}>
-          Clear Canvas
-        </Button>
-
+        {/* Center: Live Status Toast/Message */}
         {statusMessage && (
-          <span
-            className={`text-sm ${
-              statusMessage.type === 'error' ? 'font-medium text-red-600' : 'text-green-600'
+          <div
+            className={`hidden md:flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-medium border ${
+              statusMessage.type === 'error'
+                ? 'border-red-200 bg-red-50 text-red-700'
+                : 'border-emerald-200 bg-emerald-50 text-emerald-800'
             }`}
           >
-            {statusMessage.text}
-          </span>
+            <span>{statusMessage.text}</span>
+          </div>
         )}
+
+        {/* Right: Actions */}
+        <div className="flex items-center gap-2">
+          <Triggersheet />
+          <CredentialsSheet />
+
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={handleSave}
+            disabled={isSaving}
+            className="h-8.5 text-xs font-semibold rounded-lg"
+          >
+            {isSaving ? 'Saving...' : workflowId ? 'Update' : 'Save'}
+          </Button>
+
+          <Button
+            size="sm"
+            onClick={() => void runWorkflow()}
+            disabled={isRunning || nodes.length === 0}
+            className="h-8.5 text-xs font-semibold rounded-lg bg-[#16A34A] hover:bg-emerald-700 text-white shadow-xs gap-1.5 cursor-pointer disabled:opacity-50"
+          >
+            <span>{isRunning ? 'Running...' : 'Run Workflow'}</span>
+          </Button>
+
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={handleClear}
+            className="h-8.5 text-xs text-slate-500 hover:text-slate-800 hover:bg-slate-100 rounded-lg"
+          >
+            Clear
+          </Button>
+        </div>
       </div>
 
       <div className="flex-1">
