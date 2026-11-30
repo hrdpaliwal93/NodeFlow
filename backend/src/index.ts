@@ -1,3 +1,9 @@
+import crypto from 'node:crypto'
+if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.randomUUID) {
+    // @ts-ignore
+    globalThis.crypto = crypto
+}
+
 import express, { type NextFunction, type Request, type Response } from 'express'
 import 'dotenv/config'
 import cors from 'cors'

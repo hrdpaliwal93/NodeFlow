@@ -1,4 +1,5 @@
 import type { Response } from 'express';
+import crypto from 'node:crypto';
 
 interface ClientSubscriber {
     id: string;

@@ -1,4 +1,11 @@
 import 'dotenv/config'
+import crypto from 'node:crypto'
+
+if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.randomUUID) {
+    // @ts-ignore
+    globalThis.crypto = crypto
+}
+
 import mongoose, { Schema } from 'mongoose'
 
 const mongoUri = process.env.MONGO_URI
