@@ -19,16 +19,20 @@ const app = express()
 
 const allowedOrigins = (process.env.FRONTEND_URL ?? '')
     .split(',')
-    .map((origin) => origin.trim())
+    .map((origin) => origin.trim().replace(/\/+$/, ''))
     .filter(Boolean)
 
 app.use(express.json())
 app.use(
-    cors(
-        allowedOrigins.length > 0
-            ? { origin: allowedOrigins }
-            : undefined
-    )
+    cors({
+        origin: (origin, callback) => {
+            // Dynamically allow any origin (reflecting origin header) so frontend custom domains and Vercel work without CORS blocks
+            callback(null, true)
+        },
+        credentials: true,
+        methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+        allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With'],
+    })
 )
 
 app.get("/", (req,res)=>{
