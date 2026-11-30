@@ -304,10 +304,11 @@ function executeAuthGate(req: Request, res: Response, next: NextFunction) {
 }
 
 app.post('/workflows/execute', executeAuthGate, async (req,res)=>{
-    const { nodes, edges, input } = req.body as {
+    const { nodes, edges, input, credentials } = req.body as {
         nodes?: WorkflowNode[];
         edges?: WorkflowEdge[];
         input?: unknown;
+        credentials?: Record<string, string>;
     }
     const wantsStream =
         req.query.stream === '1' ||
@@ -325,7 +326,7 @@ app.post('/workflows/execute', executeAuthGate, async (req,res)=>{
         }
 
         try {
-            await executeWorkflow(nodes ?? [], edges ?? [], input ?? null, sendEvent)
+            await executeWorkflow(nodes ?? [], edges ?? [], input ?? null, sendEvent, credentials)
         } catch (e: any) {
             sendEvent({ type: 'error', message: e.message || 'Execution failed' })
         } finally {
@@ -335,7 +336,7 @@ app.post('/workflows/execute', executeAuthGate, async (req,res)=>{
     }
 
     try{
-        const result = await executeWorkflow(nodes ?? [], edges ?? [], input ?? null)
+        const result = await executeWorkflow(nodes ?? [], edges ?? [], input ?? null, undefined, credentials)
         res.json({ success: result.success, result })
     }catch(e:any){
         console.error(e.message)

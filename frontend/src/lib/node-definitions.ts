@@ -166,15 +166,10 @@ export const configSchema: Record<string, Record<string, ConfigFieldSchema>> = {
         },
     },
     "Send Email": {
-        to: { type: "input", placeholder: "Recipient email", defaultValue: "" },
-        from: { type: "input", placeholder: "Sender email", defaultValue: "" },
-        subject: { type: "input", placeholder: "Email subject", defaultValue: "" },
-        message: { type: "textarea", placeholder: "Email body (supports {{prev}})", defaultValue: "" },
-        apiKey: {
-            type: "input",
-            placeholder: "Optional Resend API key (re_...) — leave blank for dry-run",
-            defaultValue: "",
-        },
+        to: { type: "input", placeholder: "Recipient email (e.g. user@example.com or {{prev}})", defaultValue: "" },
+        subject: { type: "input", placeholder: "Email subject (supports {{prev}})", defaultValue: "" },
+        message: { type: "textarea", placeholder: "Email body content (supports {{prev}}, or leave blank to use output from previous node)", defaultValue: "" },
+        
     },
     "Display Output": {
         title: {

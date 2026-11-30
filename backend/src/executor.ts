@@ -1,5 +1,6 @@
 import mongoose from 'mongoose'
 import vm from 'node:vm'
+import { BrevoClient } from '@getbrevo/brevo'
 
 export interface WorkflowNode {
     id: string;
@@ -142,9 +143,12 @@ function extractReadableText(prevOutput: unknown): string {
     if (typeof prevOutput === "string") return prevOutput;
     if (typeof prevOutput === "object") {
         const obj = prevOutput as Record<string, unknown>;
+        if (typeof obj["message"] === "string") return obj["message"];
+        if (typeof obj["content"] === "string") return obj["content"];
         if (typeof obj["reply"] === "string") return obj["reply"];
         if (typeof obj["text"] === "string") return obj["text"];
         if (typeof obj["display"] === "string") return obj["display"];
+        if (typeof obj["input"] === "string" && obj["input"].trim()) return obj["input"];
         if (Array.isArray(obj["sources"])) {
             return (obj["sources"] as Array<{ url?: string; content?: string }>)
                 .map((s, i) => `Source ${i + 1} (${s.url}):\n${s.content}`)
@@ -182,9 +186,11 @@ function normalizeHttpUrl(rawUrl: string): string {
 
 async function executeDatabaseQuery(
     config: Record<string, string>,
-    prevOutput: unknown
+    prevOutput: unknown,
+    credentials?: Record<string, string>
 ): Promise<unknown> {
-    const connectionString = interpolateTemplate(config["connectionString"] ?? "", prevOutput).trim();
+    const rawConnectionString = config["connectionString"] || credentials?.["mongoUri"] || "";
+    const connectionString = interpolateTemplate(rawConnectionString, prevOutput).trim();
     const collectionName = interpolateTemplate(config["collection"] ?? "", prevOutput).trim();
     const operation = (config["operation"] ?? "find").trim();
     const limitNum = Math.min(Math.max(Number(config["limit"] ?? "20") || 20, 1), 100);
@@ -386,7 +392,8 @@ interface NodeExecutionOutcome {
 
 async function executeNode(
     node: WorkflowNode,
-    prevOutput: unknown
+    prevOutput: unknown,
+    credentials?: Record<string, string>
 ): Promise<NodeExecutionOutcome> {
     const label = node.data?.label ?? "";
     const config = node.data?.config ?? {};
@@ -501,13 +508,25 @@ async function executeNode(
     }
 
     if (label === "Database Query") {
-        return { output: await executeDatabaseQuery(config, prevOutput) };
+        return { output: await executeDatabaseQuery(config, prevOutput, credentials) };
     }
 
     if (label === "AI Chatbot") {
-        const apikey = (config["apikey"] ?? "").trim();
         const rawProvider = (config["provider"] ?? "").trim().toLowerCase();
         const rawModel = (config["model"] ?? "").trim();
+        const fallbackCred = rawProvider === "groq"
+            ? (credentials?.["groqApiKey"] || credentials?.["geminiApiKey"])
+            : (credentials?.["geminiApiKey"] || credentials?.["groqApiKey"]);
+
+        const apikey = (
+            config["apikey"] ??
+            fallbackCred ??
+            (rawProvider === "groq" ? process.env["GROQ_API_KEY"] : process.env["GEMINI_API_KEY"]) ??
+            process.env["GEMINI_API_KEY"] ??
+            process.env["GROQ_API_KEY"] ??
+            ""
+        ).trim();
+
         const systemPrompt = interpolateTemplate(
             config["prompt"] ?? "You are a helpful assistant.",
             prevOutput
@@ -516,7 +535,7 @@ async function executeNode(
         const temperature = Number.isNaN(parsedTemp) ? 0.7 : parsedTemp;
 
         if (!apikey) {
-            throw new Error("AI Chatbot node is missing an API key.");
+            throw new Error("AI Chatbot node is missing an API key. Please provide it in node config, the Credentials tab, or backend .env.");
         }
 
         const provider =
@@ -597,19 +616,85 @@ async function executeNode(
         return { output: reply };
     }
 
-    if (label === "Send Email") {
+    if (label === "Send Email" || label === "Email") {
         const to = interpolateTemplate(config["to"] ?? "", prevOutput).trim();
-        const from = interpolateTemplate(config["from"] ?? "", prevOutput).trim();
         const subject = interpolateTemplate(config["subject"] ?? "", prevOutput).trim();
-        const message = interpolateTemplate(config["message"] ?? "", prevOutput);
-        const resendApiKey = (config["apiKey"] ?? process.env["RESEND_API_KEY"] ?? "").trim();
-
-        if (!to || !subject) {
-            throw new Error("Send Email node requires 'to' and 'subject' fields.");
+        const rawMessage = config["message"] ?? "";
+        let message = "";
+        if (rawMessage.trim()) {
+            message = interpolateTemplate(rawMessage, prevOutput);
+        } else if (prevOutput !== undefined && prevOutput !== null) {
+            message = extractReadableText(prevOutput);
         }
 
+        const brevoApiKey = (
+            config["apiKey"] ??
+            config["brevoApiKey"] ??
+            config["brevo_api_key"] ??
+            credentials?.["brevoApiKey"] ??
+            credentials?.["apiKey"] ??
+            process.env["BREVO_API_KEY"] ??
+            ""
+        ).trim();
+
+        const senderEmail = "webflow.orchestrator@gmail.com";
+        const senderName = "Workflow Orchestrator";
+
+        console.log(`[Send Email] Target: "${to}" | Subject: "${subject}" | Provider: ${brevoApiKey ? "Brevo (Live)" : "Simulated Dry-Run"}`);
+
+        if (!to || !subject) {
+            throw new Error("Send Email node requires recipient ('to') and 'subject' fields.");
+        }
+
+        if (brevoApiKey) {
+            try {
+                const brevo = new BrevoClient({ apiKey: brevoApiKey });
+                const recipients = to
+                    .split(",")
+                    .map((addr) => addr.trim())
+                    .filter(Boolean)
+                    .map((email) => ({ email }));
+
+                const isHtml = /<[a-z][\s\S]*>/i.test(message);
+                const sendResult = await brevo.transactionalEmails.sendTransacEmail({
+                    sender: {
+                        name: senderName,
+                        email: senderEmail,
+                    },
+                    to: recipients,
+                    subject,
+                    textContent: message,
+                    htmlContent: isHtml
+                        ? message
+                        : `<div style="font-family: Arial, sans-serif; line-height: 1.6; white-space: pre-wrap;">${message}</div>`,
+                });
+
+                const messageId =
+                    (sendResult as any)?.messageId ??
+                    (sendResult as any)?.messageIds?.[0] ??
+                    "sent";
+
+                return {
+                    output: {
+                        success: true,
+                        queued: true,
+                        simulated: false,
+                        provider: "brevo",
+                        messageId,
+                        to,
+                        from: senderEmail,
+                        subject,
+                    },
+                };
+            } catch (err: unknown) {
+                const msg = err instanceof Error ? err.message : String(err);
+                throw new Error(`Brevo Email failed: ${msg}`);
+            }
+        }
+
+        const resendApiKey = (config["resendApiKey"] ?? process.env["RESEND_API_KEY"] ?? "").trim();
         if (resendApiKey) {
-            const sender = from || "Workflow <onboarding@resend.dev>";
+            const sender = `${senderName} <${senderEmail}>`;
             const res = await fetchWithTimeout(
                 "https://api.resend.com/emails",
                 {
@@ -634,12 +719,13 @@ async function executeNode(
             const parsed = safeParseJson(text);
             return {
                 output: {
+                    success: true,
                     queued: true,
                     simulated: false,
                     provider: "resend",
                     id: parsed?.["id"],
                     to,
-                    from: sender,
+                    from: senderEmail,
                     subject,
                 },
             };
@@ -647,13 +733,15 @@ async function executeNode(
 
         return {
             output: {
+                success: true,
                 queued: false,
                 simulated: true,
+                provider: "simulated",
                 to,
-                from,
+                from: senderEmail,
                 subject,
                 message,
-                note: "Dry-run: provide a Resend API key in node config or RESEND_API_KEY env to send live emails.",
+                note: "Dry-run: provide a Brevo API key in node config, Credentials tab, or BREVO_API_KEY env to send live emails.",
             },
         };
     }
@@ -815,9 +903,15 @@ async function executeNode(
             throw new Error("Web Search node requires a search query or topic.");
         }
 
-        const apiKey = (config["apiKey"] ?? config["apikey"] ?? process.env["TAVILY_API_KEY"] ?? "").trim();
+        const apiKey = (
+            config["apiKey"] ??
+            config["apikey"] ??
+            credentials?.["tavilyApiKey"] ??
+            process.env["TAVILY_API_KEY"] ??
+            ""
+        ).trim();
         if (!apiKey) {
-            throw new Error("Tavily API key is missing. Please provide it in node settings or set TAVILY_API_KEY in backend .env.");
+            throw new Error("Tavily API key is missing. Please provide it in node settings, the Credentials tab, or set TAVILY_API_KEY in backend .env.");
         }
 
         const searchDepth = (config["searchDepth"] ?? "basic").trim();
@@ -880,7 +974,12 @@ async function executeNode(
     }
 
     if (label === "Telegram Bot" || label === "Telegram") {
-        const botToken = (config["botToken"] ?? process.env["TELEGRAM_BOT_TOKEN"] ?? "").trim();
+        const botToken = (
+            config["botToken"] ??
+            credentials?.["telegramBotToken"] ??
+            process.env["TELEGRAM_BOT_TOKEN"] ??
+            ""
+        ).trim();
         const chatId = interpolateTemplate(config["chatId"] ?? "", prevOutput).trim();
         const rawMessage = config["message"] ?? "";
         const messageText = rawMessage.trim()
@@ -889,7 +988,7 @@ async function executeNode(
         const parseMode = (config["parseMode"] ?? "Markdown").trim();
 
         if (!botToken) {
-            throw new Error("Telegram Bot node requires a Bot Token (or set TELEGRAM_BOT_TOKEN in backend .env).");
+            throw new Error("Telegram Bot node requires a Bot Token (provide in node config, Credentials tab, or TELEGRAM_BOT_TOKEN in backend .env).");
         }
         if (!chatId) {
             throw new Error("Telegram Bot node requires a Chat ID.");
@@ -934,8 +1033,16 @@ async function executeNode(
     }
 
     if (label === "Notion") {
-        const apiKey = (config["apiKey"] ?? process.env["NOTION_API_KEY"] ?? "").trim();
-        const rawTargetId = interpolateTemplate(config["databaseId"] ?? config["pageId"] ?? "", prevOutput).trim();
+        const apiKey = (
+            config["apiKey"] ??
+            credentials?.["notionApiKey"] ??
+            process.env["NOTION_API_KEY"] ??
+            ""
+        ).trim();
+        const rawTargetId = interpolateTemplate(
+            config["databaseId"] ?? config["pageId"] ?? credentials?.["notionDatabaseId"] ?? "",
+            prevOutput
+        ).trim();
         const title = interpolateTemplate(config["title"] ?? "Workflow Output", prevOutput).trim() || "Workflow Output";
         const rawContent = config["content"] ?? "";
         const contentText = rawContent.trim()
@@ -943,10 +1050,10 @@ async function executeNode(
             : extractReadableText(prevOutput);
 
         if (!apiKey) {
-            throw new Error("Notion node requires an API key / Integration Secret (or set NOTION_API_KEY in backend .env).");
+            throw new Error("Notion node requires an API key / Integration Secret (provide in node config, Credentials tab, or NOTION_API_KEY in backend .env).");
         }
         if (!rawTargetId) {
-            throw new Error("Notion node requires a Database ID or Page ID.");
+            throw new Error("Notion node requires a Database ID or Page ID (provide in node config or Credentials tab).");
         }
 
         let cleanId = rawTargetId;
@@ -1020,7 +1127,14 @@ async function executeNode(
     }
 
     if (label === "AI Extractor") {
-        const apikey = (config["apikey"] ?? process.env["GEMINI_API_KEY"] ?? process.env["GROQ_API_KEY"] ?? "").trim();
+        const apikey = (
+            config["apikey"] ??
+            credentials?.["geminiApiKey"] ??
+            credentials?.["groqApiKey"] ??
+            process.env["GEMINI_API_KEY"] ??
+            process.env["GROQ_API_KEY"] ??
+            ""
+        ).trim();
         const rawProvider = (config["provider"] ?? "").trim().toLowerCase();
         const rawModel = (config["model"] ?? "").trim();
         const schemaGoal = interpolateTemplate(
@@ -1034,7 +1148,7 @@ async function executeNode(
             : extractReadableText(prevOutput);
 
         if (!apikey) {
-            throw new Error("AI Extractor node requires an API key.");
+            throw new Error("AI Extractor node requires an API key (provide in node config, Credentials tab, or backend .env).");
         }
         if (!sourceText.trim()) {
             throw new Error("AI Extractor has no input text to process.");
@@ -1223,7 +1337,8 @@ export async function executeWorkflow(
     nodes: WorkflowNode[],
     edges: WorkflowEdge[],
     initialInput: unknown = null,
-    onProgress?: (event: ExecutionProgressEvent) => void
+    onProgress?: (event: ExecutionProgressEvent) => void,
+    credentials?: Record<string, string>
 ): Promise<WorkflowExecutionResult> {
     if (nodes.length === 0) {
         throw new Error("Workflow has no nodes to execute.");
@@ -1377,7 +1492,7 @@ export async function executeWorkflow(
                 executionOrder.push(node.id);
 
                 try {
-                    const outcome = await executeNode(node, nodeInput);
+                    const outcome = await executeNode(node, nodeInput, credentials);
                     outputsByNodeId.set(node.id, outcome.output);
                     nodeResults[node.id] = {
                         nodeId: node.id,

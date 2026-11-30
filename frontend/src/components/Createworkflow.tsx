@@ -4,6 +4,7 @@ import { Background, Controls, MiniMap, ReactFlow } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { TriggerNode, OrdinaryNode } from './CustomNode';
 import Triggersheet from './Triggersheet';
+import CredentialsSheet from './CredentialsSheet';
 import { Button } from './ui/button';
 import { useWorkflowstore } from '@/store';
 import { Config } from './Config';
@@ -87,6 +88,7 @@ export default function Createworkflow() {
     <div className="flex h-[calc(100vh-65px)] w-screen flex-col">
       <div className="flex flex-wrap items-center gap-3 border-b bg-white px-4 py-2">
         <Triggersheet />
+        <CredentialsSheet />
 
         <input
           type="text"

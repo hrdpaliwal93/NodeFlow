@@ -22,10 +22,39 @@ export function Config({
     node: Nodedefine | null
 }) {
     const updateNodeConfig = useWorkflowstore((state) => state.updateNodeConfig)
+    const credentials = useWorkflowstore((state) => state.credentials || {})
     const [formValues, setFormValues] = useState<Record<string, string>>({})
 
     const schema = node?.data?.label ? configSchema[node.data.label] : undefined
     const execution = node?.data?.execution
+
+    const getCredentialHint = (nodeLabel: string, fieldKey: string): string | null => {
+        if (nodeLabel === "AI Chatbot" && fieldKey === "apikey") {
+            return credentials.geminiApiKey || credentials.groqApiKey ? "Saved AI API key in Credentials tab" : null
+        }
+        if (nodeLabel === "AI Extractor" && fieldKey === "apikey") {
+            return credentials.geminiApiKey || credentials.groqApiKey ? "Saved AI API key in Credentials tab" : null
+        }
+        if ((nodeLabel === "Send Email" || nodeLabel === "Email") && fieldKey === "apiKey") {
+            return credentials.brevoApiKey ? "Saved Brevo API key in Credentials tab" : null
+        }
+        if ((nodeLabel === "Web Search" || nodeLabel === "Tavily Search") && (fieldKey === "apiKey" || fieldKey === "apikey")) {
+            return credentials.tavilyApiKey ? "Saved Tavily API key in Credentials tab" : null
+        }
+        if ((nodeLabel === "Telegram Bot" || nodeLabel === "Telegram") && fieldKey === "botToken") {
+            return credentials.telegramBotToken ? "Saved Telegram Bot Token in Credentials tab" : null
+        }
+        if (nodeLabel === "Notion" && fieldKey === "apiKey") {
+            return credentials.notionApiKey ? "Saved Notion Secret in Credentials tab" : null
+        }
+        if (nodeLabel === "Notion" && fieldKey === "databaseId") {
+            return credentials.notionDatabaseId ? "Saved Notion Database ID in Credentials tab" : null
+        }
+        if (nodeLabel === "Database Query" && fieldKey === "connectionString") {
+            return credentials.mongoUri ? "Saved MongoDB URI in Credentials tab" : null
+        }
+        return null
+    }
 
     useEffect(() => {
         if (!open || !node) return
@@ -88,6 +117,12 @@ export function Config({
                                             placeholder={field.placeholder ?? `Enter ${key}`}
                                             className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm"
                                         />
+                                    )}
+
+                                    {getCredentialHint(node.data.label, key) && !formValues[key] && (
+                                        <span className="text-[11px] font-medium text-emerald-600">
+                                            ✓ {getCredentialHint(node.data.label, key)} (active automatically)
+                                        </span>
                                     )}
 
                                     {field.type === "textarea" && (
@@ -157,11 +192,36 @@ export function Config({
                             )}
 
                             {execution.status === "success" && (
-                                <pre className="max-h-60 overflow-auto rounded bg-slate-950 p-2.5 text-xs text-slate-100 whitespace-pre-wrap break-words">
-                                    {typeof execution.output === "string"
-                                        ? execution.output
-                                        : JSON.stringify(execution.output, null, 2)}
-                                </pre>
+                                <>
+                                    {typeof execution.output === "object" &&
+                                        execution.output !== null &&
+                                        (execution.output as any).simulated === true && (
+                                            <div className="mb-2 rounded bg-amber-50 border border-amber-200 p-2 text-xs text-amber-800">
+                                                <strong>⚠️ Dry-run Simulation:</strong> No live email was dispatched. A Brevo API key was not detected by the backend during this run.
+                                                <p className="mt-1 text-[11px] text-amber-700">
+                                                    Ensure the backend server is restarted so it loads the updated code, and your Brevo API key is saved in the Credentials tab.
+                                                </p>
+                                            </div>
+                                        )}
+                                    {typeof execution.output === "object" &&
+                                        execution.output !== null &&
+                                        (execution.output as any).provider === "brevo" && (
+                                            <div className="mb-2 rounded bg-emerald-50 border border-emerald-200 p-2 text-xs text-emerald-800">
+                                                <strong>✓ Live Email Dispatched via Brevo!</strong>
+                                                <p className="mt-0.5 text-[11px] font-mono text-emerald-900">
+                                                    Message ID: {(execution.output as any).messageId}
+                                                </p>
+                                                <p className="mt-1 text-[11px] text-emerald-700">
+                                                    If not in your inbox, check your <strong>Spam / Junk</strong> folder, or verify that <code>webflow.orchestrator@gmail.com</code> is confirmed under Senders in your Brevo account (app.brevo.com/senders).
+                                                </p>
+                                            </div>
+                                        )}
+                                    <pre className="max-h-60 overflow-auto rounded bg-slate-950 p-2.5 text-xs text-slate-100 whitespace-pre-wrap break-words">
+                                        {typeof execution.output === "string"
+                                            ? execution.output
+                                            : JSON.stringify(execution.output, null, 2)}
+                                    </pre>
+                                </>
                             )}
 
                             {execution.status === "executing" && (

@@ -26,10 +26,23 @@ export interface ExecutionResultSummary {
   finalOutput: unknown;
 }
 
+export interface WorkflowCredentials {
+  geminiApiKey?: string;
+  groqApiKey?: string;
+  tavilyApiKey?: string;
+  brevoApiKey?: string;
+  telegramBotToken?: string;
+  notionApiKey?: string;
+  notionDatabaseId?: string;
+  mongoUri?: string;
+  [key: string]: string | undefined;
+}
+
 interface WorkflowState {
   nodelist: any[];
   nodes: Nodedefine[];
   edges: Edge[];
+  credentials: WorkflowCredentials;
   workflowId: string | null;
   workflowTitle: string;
   selectedNodeId: string | null;
@@ -45,6 +58,9 @@ interface WorkflowState {
   fetchnodes: () => Promise<void>;
   addnodes: (cat: string, label: string) => void;
   updateNodeConfig: (nodeId: string, config: Record<string, string>) => void;
+  setCredential: (key: string, value: string) => void;
+  setCredentials: (creds: Partial<WorkflowCredentials>) => void;
+  clearCredentials: () => void;
   setWorkflowTitle: (title: string) => void;
   setStatusMessage: (msg: { type: "success" | "error"; text: string } | null) => void;
   saveWorkflow: () => Promise<{ id: string; message: string }>;
@@ -75,6 +91,16 @@ export const useWorkflowstore = create<WorkflowState>()(
       nodelist: [],
       nodes: [createManualTriggerNode()],
       edges: [],
+      credentials: {
+        geminiApiKey: "",
+        groqApiKey: "",
+        tavilyApiKey: "",
+        brevoApiKey: "",
+        telegramBotToken: "",
+        notionApiKey: "",
+        notionDatabaseId: "",
+        mongoUri: "",
+      },
       workflowId: null,
       workflowTitle: "New Workflow",
       selectedNodeId: null,
@@ -84,6 +110,39 @@ export const useWorkflowstore = create<WorkflowState>()(
       statusMessage: null,
       token: typeof window !== "undefined" ? localStorage.getItem("token") : null,
       username: typeof window !== "undefined" ? localStorage.getItem("username") : null,
+
+      setCredential: (key: string, value: string) => {
+        set((state) => ({
+          credentials: {
+            ...state.credentials,
+            [key]: value,
+          },
+        }))
+      },
+
+      setCredentials: (creds: Partial<WorkflowCredentials>) => {
+        set((state) => ({
+          credentials: {
+            ...state.credentials,
+            ...creds,
+          },
+        }))
+      },
+
+      clearCredentials: () => {
+        set({
+          credentials: {
+            geminiApiKey: "",
+            groqApiKey: "",
+            tavilyApiKey: "",
+            brevoApiKey: "",
+            telegramBotToken: "",
+            notionApiKey: "",
+            notionDatabaseId: "",
+            mongoUri: "",
+          },
+        })
+      },
 
       setAuth: (token: string, username: string) => {
         localStorage.setItem("token", token)
@@ -283,14 +342,62 @@ export const useWorkflowstore = create<WorkflowState>()(
           return null
         }
 
-        const sanitizedNodes = nodes.map((n) => ({
-          id: n.id,
-          type: n.type,
-          data: {
-            label: n.data.label,
-            config: n.data.config ?? {},
-          },
-        }))
+        const credentials = get().credentials || {}
+
+        const sanitizedNodes = nodes.map((n) => {
+          const cfg = { ...(n.data.config ?? {}) }
+          const label = n.data.label
+
+          // Auto-fill empty config fields from central credentials:
+          if (label === "AI Chatbot") {
+            const provider = (cfg.provider || "gemini").toLowerCase()
+            if (!cfg.apikey) {
+              if (provider === "groq" && credentials.groqApiKey) {
+                cfg.apikey = credentials.groqApiKey
+              } else if (credentials.geminiApiKey) {
+                cfg.apikey = credentials.geminiApiKey
+              } else if (credentials.groqApiKey) {
+                cfg.apikey = credentials.groqApiKey
+              }
+            }
+          } else if (label === "AI Extractor") {
+            if (!cfg.apikey) {
+              cfg.apikey = credentials.geminiApiKey || credentials.groqApiKey || ""
+            }
+          } else if (label === "Send Email" || label === "Email") {
+            if (!cfg.apiKey && credentials.brevoApiKey) {
+              cfg.apiKey = credentials.brevoApiKey
+            }
+          } else if (label === "Web Search" || label === "Tavily Search") {
+            if (!cfg.apiKey && !cfg.apikey && credentials.tavilyApiKey) {
+              cfg.apiKey = credentials.tavilyApiKey
+            }
+          } else if (label === "Telegram Bot" || label === "Telegram") {
+            if (!cfg.botToken && credentials.telegramBotToken) {
+              cfg.botToken = credentials.telegramBotToken
+            }
+          } else if (label === "Notion") {
+            if (!cfg.apiKey && credentials.notionApiKey) {
+              cfg.apiKey = credentials.notionApiKey
+            }
+            if (!cfg.databaseId && credentials.notionDatabaseId) {
+              cfg.databaseId = credentials.notionDatabaseId
+            }
+          } else if (label === "Database Query") {
+            if (!cfg.connectionString && credentials.mongoUri) {
+              cfg.connectionString = credentials.mongoUri
+            }
+          }
+
+          return {
+            id: n.id,
+            type: n.type,
+            data: {
+              label: n.data.label,
+              config: cfg,
+            },
+          }
+        })
 
         set({
           isRunning: true,
@@ -315,7 +422,7 @@ export const useWorkflowstore = create<WorkflowState>()(
               Accept: "text/event-stream",
               ...(token ? { Authorization: `Bearer ${token}` } : {}),
             },
-            body: JSON.stringify({ nodes: sanitizedNodes, edges }),
+            body: JSON.stringify({ nodes: sanitizedNodes, edges, credentials }),
           })
 
           if (!response.ok || !response.body) {
@@ -471,6 +578,7 @@ export const useWorkflowstore = create<WorkflowState>()(
         edges: state.edges,
         workflowId: state.workflowId,
         workflowTitle: state.workflowTitle,
+        credentials: state.credentials,
       }),
     }
   )
