@@ -1,0 +1,102 @@
+[
+  {
+    "type": "trigger",
+    "label": "Manual Trigger",
+    "description": "Starts workflow execution manually on demand with optional input data."
+  },
+  {
+    "type": "trigger",
+    "label": "Schedule Trigger",
+    "description": "Runs workflow automatically on a recurring schedule (seconds, minutes, hours, days, months, or custom cron)."
+  },
+  {
+    "type": "action",
+    "label": "AI Chatbot",
+    "description": "Generates intelligent responses, synthesizes summaries, and reasons over data using Gemini or Groq."
+  },
+  {
+    "type": "action",
+    "label": "AI Extractor",
+    "description": "Extracts structured JSON fields and properties from unstructured text using AI."
+  },
+  {
+    "type": "action",
+    "label": "Web Search",
+    "description": "Searches the live web using Tavily API to fetch relevant news, sources, and real-time research content."
+  },
+  {
+    "type": "action",
+    "label": "Send Email",
+    "description": "Dispatches beautifully formatted, responsive HTML and plain text emails via Brevo transactional service."
+  },
+  {
+    "type": "action",
+    "label": "Telegram Bot",
+    "description": "Sends instant push notifications and alerts to connected Telegram chats or channels via @HardikPaliwalBot."
+  },
+  {
+    "type": "action",
+    "label": "Notion",
+    "description": "Creates new pages, notes, or database records inside connected Notion workspaces."
+  },
+  {
+    "type": "action",
+    "label": "HTTP Request",
+    "description": "Makes custom REST API requests (GET, POST, PUT, DELETE, PATCH) with headers and JSON body."
+  },
+  {
+    "type": "action",
+    "label": "Database Query",
+    "description": "Executes MongoDB queries (find, insertOne, updateOne, deleteOne) on a specified database and collection."
+  },
+  {
+    "type": "action",
+    "label": "Text Formatter",
+    "description": "Formats, transforms, and templates text strings (uppercase, lowercase, trim, template interpolation)."
+  },
+  {
+    "type": "action",
+    "label": "Data Extractor",
+    "description": "Extracts URLs, email addresses, phone numbers, or custom regex matches from text."
+  },
+  {
+    "type": "action",
+    "label": "Code Runner",
+    "description": "Executes custom sandboxed JavaScript code to transform, filter, and process data."
+  },
+  {
+    "type": "action",
+    "label": "Delay",
+    "description": "Pauses workflow execution for a specified duration in seconds, minutes, or hours."
+  },
+  {
+    "type": "action",
+    "label": "Display Output",
+    "description": "Displays formatted text or upstream node results directly as a visible card on the canvas."
+  },
+  {
+    "type": "condition",
+    "label": "If / Else",
+    "description": "Evaluates conditions on data to branch execution into true or false paths."
+  },
+  {
+    "type": "condition",
+    "label": "Compare Values",
+    "description": "Compares two dynamic values or variables with standard operators."
+  },
+  {
+    "type": "condition",
+    "label": "Check Empty",
+    "description": "Checks if upstream data or a specified object field is empty or populated."
+  },
+  {
+    "type": "condition",
+    "label": "Filter Data",
+    "description": "Filters array elements matching specified conditions before passing them downstream."
+  },
+  {
+    "type": "condition",
+    "label": "Switch",
+    "description": "Routes workflow execution to one of multiple output branches (Case 1, Case 2, Case 3, or Default)."
+  }
+]

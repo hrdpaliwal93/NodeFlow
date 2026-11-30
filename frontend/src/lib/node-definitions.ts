@@ -353,14 +353,9 @@ export const configSchema: Record<string, Record<string, ConfigFieldSchema>> = {
         },
     },
     "Telegram Bot": {
-        botToken: {
-            type: "input",
-            placeholder: "123456:ABC-DEF... (or leave blank if set in backend .env)",
-            defaultValue: "",
-        },
         chatId: {
             type: "input",
-            placeholder: "@channel_name or numeric chat ID (supports {{prev}})",
+            placeholder: "@channel_name or numeric chat ID (leave blank to use connected profile chat)",
             defaultValue: "",
         },
         message: {

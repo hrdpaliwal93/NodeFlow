@@ -5,9 +5,12 @@ import '@xyflow/react/dist/style.css';
 import { TriggerNode, OrdinaryNode } from './CustomNode';
 import Triggersheet from './Triggersheet';
 import CredentialsSheet from './CredentialsSheet';
+import TemplateDialog from './TemplateDialog';
+import ExecutionInspector from './ExecutionInspector';
 import { Button } from './ui/button';
-import { useWorkflowstore } from '@/store';
+import { useWorkflowstore, API_BASE } from '@/store';
 import { Config } from './Config';
+import { Terminal } from 'lucide-react';
 
 const nodeTypes = {
   trigger: TriggerNode,
@@ -41,8 +44,33 @@ export default function Createworkflow() {
   const open = useWorkflowstore((state) => state.open);
   const fetchCredentials = useWorkflowstore((state) => state.fetchCredentials);
   const token = useWorkflowstore((state) => state.token);
+  const isInspectorOpen = useWorkflowstore((state) => state.isInspectorOpen);
+  const toggleInspector = useWorkflowstore((state) => state.toggleInspector);
+  const executionSteps = useWorkflowstore((state) => state.executionSteps);
+  const handleLiveWorkflowEvent = useWorkflowstore((state) => state.handleLiveWorkflowEvent);
 
   const selectedNode = nodes.find((n) => n.id === selectedNodeId) ?? null;
+
+  // Live SSE listener for background & scheduled workflow executions
+  useEffect(() => {
+    if (!workflowId) return;
+    const eventSource = new EventSource(`${API_BASE}/workflows/${workflowId}/live`);
+
+    eventSource.onmessage = (e) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (data && data.type !== 'connected') {
+          handleLiveWorkflowEvent(data);
+        }
+      } catch (err) {
+        console.error('Failed to parse live workflow event:', err);
+      }
+    };
+
+    return () => {
+      eventSource.close();
+    };
+  }, [workflowId, handleLiveWorkflowEvent]);
 
   useEffect(() => {
     fetchnodes().catch((err) => {
@@ -168,8 +196,28 @@ export default function Createworkflow() {
 
         {/* Right: Actions */}
         <div className="flex items-center gap-2">
+          <TemplateDialog />
           <Triggersheet />
           <CredentialsSheet />
+
+          {(executionSteps.length > 0 || isRunning) && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => toggleInspector()}
+              className={`h-8.5 text-xs font-semibold rounded-lg gap-1.5 cursor-pointer ${
+                isInspectorOpen
+                  ? 'border-[#5138FF] text-[#5138FF] bg-violet-50/60'
+                  : 'border-slate-200 text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              <Terminal className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Timeline</span>
+              <span className="flex h-4 items-center justify-center rounded-full bg-slate-100 px-1 text-[10px] text-slate-600 font-mono">
+                {executionSteps.length}
+              </span>
+            </Button>
+          )}
 
           <Button
             variant="outline"
@@ -220,6 +268,9 @@ export default function Createworkflow() {
       </div>
 
       <Config node={selectedNode} open={open} onclose={closeSelectedNode} />
+
+      {/* Floating Execution Timeline & Output Inspector */}
+      {isInspectorOpen && <ExecutionInspector />}
     </div>
   );
 }

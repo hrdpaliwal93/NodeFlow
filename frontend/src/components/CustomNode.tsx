@@ -1,5 +1,5 @@
 import { Position, Handle, type NodeProps } from '@xyflow/react';
-import { Play, Loader2, CheckCircle2, XCircle, Clock, MinusCircle, Search, ExternalLink, Send, Database, Sparkles, Filter, Code2, Hourglass, Bot } from 'lucide-react';
+import { Play, Loader2, CheckCircle2, XCircle, Clock, MinusCircle, Search, ExternalLink, Send, Database, Sparkles, Filter, Code2, Hourglass, Bot, Mail } from 'lucide-react';
 import { type NodeExecutionState, type Nodedefine } from '@/lib/node-definitions';
 import { useWorkflowstore } from '@/store';
 
@@ -278,6 +278,35 @@ export function OrdinaryNode({ id, data }: NodeProps<Nodedefine>) {
                             {data.config?.prompt ? `Prompt: ${data.config.prompt}` : 'Waiting for workflow run...'}
                         </p>
                     )}
+                </div>
+            )}
+
+            {(data.label === "Send Email" || data.label === "Email") && (
+                <div className="nodrag nowheel mt-2 max-w-[260px]">
+                    <div className="flex items-center justify-between text-[11px] font-semibold text-slate-700 mb-1">
+                        <span className="flex items-center gap-1">
+                            <Mail className="h-3 w-3 text-indigo-600" />
+                            <span>Email Digest</span>
+                        </span>
+                        {execution?.status === 'success' && (
+                            <span className="text-[10px] text-emerald-600 font-semibold flex items-center gap-0.5">
+                                <CheckCircle2 className="h-2.5 w-2.5" /> Sent
+                            </span>
+                        )}
+                    </div>
+                    <div className="rounded border border-slate-200 bg-slate-50 p-2 text-[10px] space-y-1">
+                        <div className="truncate text-slate-600">
+                            <strong className="text-slate-800">To:</strong> {data.config?.to || 'recipient@example.com'}
+                        </div>
+                        <div className="truncate font-medium text-slate-800">
+                            {data.config?.subject || 'Subject line'}
+                        </div>
+                        {execution?.status === 'success' && (execution.output as any)?.previewText && (
+                            <p className="mt-1 line-clamp-2 text-slate-500 italic border-t border-slate-200/60 pt-1">
+                                {(execution.output as any).previewText}
+                            </p>
+                        )}
+                    </div>
                 </div>
             )}
 

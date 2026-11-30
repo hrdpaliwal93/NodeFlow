@@ -122,44 +122,76 @@ function getNestedValue(obj: unknown, path: string): unknown {
     return current;
 }
 
+function unwrapWorkflowPayload(val: unknown): unknown {
+    if (val === null || val === undefined) return val;
+    if (typeof val === "object") {
+        const obj = val as Record<string, unknown>;
+        // If it's a condition or comparison wrapper node (If / Else, Compare Values, Check Empty)
+        if (obj["branch"] !== undefined && (obj["condition"] !== undefined || obj["result"] !== undefined)) {
+            if (obj["data"] !== undefined) return unwrapWorkflowPayload(obj["data"]);
+            if (obj["actualValue"] !== undefined) return unwrapWorkflowPayload(obj["actualValue"]);
+        }
+    }
+    return val;
+}
+
 function interpolateTemplate(template: string, prevOutput: unknown): string {
     if (!template) return "";
+    const unwrapped = unwrapWorkflowPayload(prevOutput);
     return template.replace(/\{\{\s*([^}]+)\s*\}\}/g, (_match, rawKey: string) => {
         const key = rawKey.trim();
         if (key === "input" || key === "prev") {
-            return typeof prevOutput === "string" ? prevOutput : JSON.stringify(prevOutput ?? "");
+            return extractReadableText(unwrapped);
         }
         const normalizedKey = key.startsWith("prev.") ? key.slice(5) : key;
-        if (typeof prevOutput === "string" && (normalizedKey === "reply" || key === "reply")) {
-            return prevOutput;
+        if (typeof unwrapped === "string" && (normalizedKey === "reply" || key === "reply")) {
+            return unwrapped;
         }
-        const val = getNestedValue(prevOutput, normalizedKey);
+        const val = getNestedValue(unwrapped, normalizedKey);
         if (val === undefined) return "";
-        return typeof val === "string" ? val : JSON.stringify(val);
+        return extractReadableText(val);
     });
 }
 
 function extractReadableText(prevOutput: unknown): string {
     if (prevOutput === null || prevOutput === undefined) return "";
-    if (typeof prevOutput === "string") return prevOutput;
-    if (typeof prevOutput === "object") {
-        const obj = prevOutput as Record<string, unknown>;
+    const unwrapped = unwrapWorkflowPayload(prevOutput);
+    if (typeof unwrapped === "string") return unwrapped;
+    if (typeof unwrapped === "object") {
+        const obj = unwrapped as Record<string, unknown>;
+        if (typeof obj["reply"] === "string") return obj["reply"];
         if (typeof obj["message"] === "string") return obj["message"];
         if (typeof obj["content"] === "string") return obj["content"];
-        if (typeof obj["reply"] === "string") return obj["reply"];
         if (typeof obj["text"] === "string") return obj["text"];
         if (typeof obj["display"] === "string") return obj["display"];
         if (typeof obj["input"] === "string" && obj["input"].trim()) return obj["input"];
         if (Array.isArray(obj["sources"])) {
-            return (obj["sources"] as Array<{ url?: string; content?: string }>)
-                .map((s, i) => `Source ${i + 1} (${s.url}):\n${s.content}`)
+            return (obj["sources"] as Array<{ title?: string; url?: string; content?: string }>)
+                .map((s, i) => `### ${i + 1}. ${s.title || s.url}\n${s.content}`)
                 .join("\n\n");
         }
         if (obj["data"] !== undefined) {
-            return typeof obj["data"] === "string" ? obj["data"] : JSON.stringify(obj["data"]);
+            return extractReadableText(obj["data"]);
+        }
+        if (obj["extracted"] !== undefined) {
+            return typeof obj["extracted"] === "object" && obj["extracted"] !== null
+                ? Object.entries(obj["extracted"])
+                      .map(([k, v]) => `**${k.replace(/([A-Z])/g, " $1")}**: ${typeof v === "object" ? JSON.stringify(v) : v}`)
+                      .join("\n\n")
+                : String(obj["extracted"] ?? "");
+        }
+        if (obj["result"] !== undefined) {
+            return extractReadableText(obj["result"]);
+        }
+
+        const entries = Object.entries(obj).filter(([k]) => !["_id", "__v"].includes(k));
+        if (entries.length > 0) {
+            return entries
+                .map(([k, v]) => `**${k.replace(/([A-Z])/g, " $1")}**: ${typeof v === "object" ? JSON.stringify(v) : v}`)
+                .join("\n\n");
         }
     }
-    return JSON.stringify(prevOutput);
+    return String(unwrapped);
 }
 
 function safeParseJson(raw: string | undefined): Record<string, unknown> | undefined {
@@ -183,6 +215,370 @@ function normalizeHttpUrl(rawUrl: string): string {
     } catch {
         throw new Error(`Invalid URL "${trimmed}". Please enter a valid http(s) URL.`);
     }
+}
+
+function escapeHtml(str: string): string {
+    return str
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#039;");
+}
+
+function formatInlineMarkdown(text: string): string {
+    return text
+        .replace(/\*\*(.+?)\*\*/g, '<strong style="color: #0f172a;">$1</strong>')
+        .replace(/\*(.+?)\*/g, '<em style="color: #334155;">$1</em>')
+        .replace(/`([^`]+)`/g, '<code style="background-color: #f1f5f9; color: #4338ca; padding: 2px 6px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 13px;">$1</code>')
+        .replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color: #5138FF; text-decoration: underline; font-weight: 600;">$1</a>');
+}
+
+function renderObjectToHtml(obj: unknown): string {
+    if (obj === null || obj === undefined) {
+        return '<p style="color: #94a3b8; font-style: italic;">No content available.</p>';
+    }
+
+    if (Array.isArray(obj)) {
+        if (obj.length === 0) return '<p style="color: #94a3b8; font-style: italic;">Empty list.</p>';
+        return (
+            '<div style="margin: 12px 0;">' +
+            obj
+                .map((item, idx) => {
+                    if (typeof item === "object" && item !== null) {
+                        return (
+                            '<div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; margin-bottom: 10px;">' +
+                            `<div style="font-size: 11px; font-weight: 700; color: #5138FF; text-transform: uppercase; margin-bottom: 6px; letter-spacing: 0.5px;">Item #${idx + 1}</div>` +
+                            renderObjectToHtml(item) +
+                            '</div>'
+                        );
+                    }
+                    return (
+                        '<div style="padding: 8px 12px; background-color: #f8fafc; border-radius: 6px; margin-bottom: 6px; border: 1px solid #e2e8f0; font-size: 14px; color: #334155;">' +
+                        escapeHtml(String(item)) +
+                        '</div>'
+                    );
+                })
+                .join("") +
+            '</div>'
+        );
+    }
+
+    if (typeof obj === "object") {
+        const record = obj as Record<string, unknown>;
+
+        // If it is a web search sources array:
+        if (Array.isArray(record["sources"])) {
+            const sources = record["sources"] as Array<{ title?: string; url?: string; content?: string }>;
+            return (
+                '<div style="margin: 14px 0;">' +
+                '<h3 style="font-size: 16px; font-weight: 700; color: #1e293b; margin: 0 0 12px 0; border-left: 3px solid #5138FF; padding-left: 8px;">Verified Sources & Research</h3>' +
+                sources
+                    .map(
+                        (s, idx) =>
+                            '<div style="background-color: #f8fafc; border: 1px solid #e2e8f0; border-radius: 8px; padding: 12px 16px; margin-bottom: 10px;">' +
+                            '<div style="font-weight: 700; font-size: 14px; margin-bottom: 4px;">' +
+                            `<a href="${escapeHtml(s.url || "#")}" target="_blank" rel="noopener noreferrer" style="color: #5138FF; text-decoration: underline;">${idx + 1}. ${escapeHtml(s.title || s.url || "Source")}</a>` +
+                            '</div>' +
+                            `<p style="font-size: 13px; color: #475569; margin: 4px 0 0 0; line-height: 1.55;">${escapeHtml(s.content || "")}</p>` +
+                            '</div>'
+                    )
+                    .join("") +
+                '</div>'
+            );
+        }
+
+        const entries = Object.entries(record);
+        if (entries.length === 0) return '<p style="color: #94a3b8; font-style: italic;">Empty record.</p>';
+
+        return (
+            '<table style="width: 100%; border-collapse: separate; border-spacing: 0; background-color: #ffffff; border: 1px solid #e2e8f0; border-radius: 8px; overflow: hidden; margin: 12px 0;">' +
+            entries
+                .map(([k, v]) => {
+                    const label = k.replace(/([A-Z])/g, " $1").replace(/_/g, " ");
+                    const valHtml =
+                        typeof v === "object" && v !== null
+                            ? renderObjectToHtml(v)
+                            : escapeHtml(String(v ?? ""));
+                    return (
+                        '<tr>' +
+                        `<td style="padding: 10px 14px; font-weight: 600; font-size: 13px; color: #475569; border-bottom: 1px solid #e2e8f0; width: 32%; background-color: #f8fafc; text-transform: capitalize; vertical-align: top;">${escapeHtml(label)}</td>` +
+                        `<td style="padding: 10px 14px; font-size: 13px; color: #1e293b; border-bottom: 1px solid #e2e8f0; line-height: 1.5;">${valHtml}</td>` +
+                        '</tr>'
+                    );
+                })
+                .join("") +
+            '</table>'
+        );
+    }
+
+    return `<p style="margin: 0 0 10px 0; line-height: 1.6; color: #334155;">${escapeHtml(String(obj))}</p>`;
+}
+
+function renderMarkdownTextToHtml(text: string): string {
+    const lines = text.split("\n");
+    const out: string[] = [];
+    let inList = false;
+    let listType: "ul" | "ol" | null = null;
+    let inCode = false;
+    let codeBuffer: string[] = [];
+
+    for (let i = 0; i < lines.length; i++) {
+        const line = lines[i] ?? "";
+        const trimmed = line.trim();
+
+        if (trimmed.startsWith("```")) {
+            if (inCode) {
+                out.push(
+                    '<pre style="background-color: #0f172a; color: #f8fafc; padding: 14px 18px; border-radius: 8px; font-family: ui-monospace, Menlo, Monaco, Consolas, monospace; font-size: 13px; line-height: 1.5; overflow-x: auto; margin: 14px 0;"><code>' +
+                        escapeHtml(codeBuffer.join("\n")) +
+                        "</code></pre>"
+                );
+                codeBuffer = [];
+                inCode = false;
+            } else {
+                if (inList) {
+                    out.push(listType === "ul" ? "</ul>" : "</ol>");
+                    inList = false;
+                }
+                inCode = true;
+            }
+            continue;
+        }
+
+        if (inCode) {
+            codeBuffer.push(line);
+            continue;
+        }
+
+        if (!trimmed) {
+            if (inList) {
+                out.push(listType === "ul" ? "</ul>" : "</ol>");
+                inList = false;
+            }
+            continue;
+        }
+
+        // Detect JSON block inside text (e.g. { "foo": "bar" })
+        if ((trimmed.startsWith("{") && trimmed.endsWith("}")) || (trimmed.startsWith("[") && trimmed.endsWith("]"))) {
+            try {
+                const parsed = JSON.parse(trimmed);
+                const unwrapped = unwrapWorkflowPayload(parsed);
+                if (inList) {
+                    out.push(listType === "ul" ? "</ul>" : "</ol>");
+                    inList = false;
+                }
+                if (typeof unwrapped === "string") {
+                    out.push(renderMarkdownTextToHtml(unwrapped));
+                } else {
+                    out.push(renderObjectToHtml(unwrapped));
+                }
+                continue;
+            } catch {}
+        }
+
+        // Header lines like COURSE: CS302 or WEEK: 7
+        if (/^[A-Z0-9\s]{2,18}:\s*.+$/.test(trimmed) && !trimmed.startsWith("HTTP") && !trimmed.startsWith("https")) {
+            if (inList) {
+                out.push(listType === "ul" ? "</ul>" : "</ol>");
+                inList = false;
+            }
+            const colonIdx = trimmed.indexOf(":");
+            const key = trimmed.slice(0, colonIdx).trim();
+            const val = trimmed.slice(colonIdx + 1).trim();
+            out.push(
+                '<div style="display: inline-block; background-color: #f1f5f9; border: 1px solid #e2e8f0; border-radius: 6px; padding: 5px 12px; margin: 4px 6px 8px 0; font-size: 12px;">' +
+                    `<strong style="color: #475569; text-transform: uppercase;">${escapeHtml(key)}:</strong> ` +
+                    `<span style="color: #0f172a; font-weight: 700;">${escapeHtml(val)}</span>` +
+                    '</div>'
+            );
+            continue;
+        }
+
+        // Headings:
+        if (trimmed.startsWith("# ")) {
+            if (inList) {
+                out.push(listType === "ul" ? "</ul>" : "</ol>");
+                inList = false;
+            }
+            out.push(
+                '<h2 style="font-size: 20px; font-weight: 800; color: #0f172a; margin: 24px 0 10px 0; border-bottom: 2px solid #5138FF; padding-bottom: 6px; letter-spacing: -0.3px;">' +
+                    formatInlineMarkdown(escapeHtml(trimmed.slice(2))) +
+                    '</h2>'
+            );
+            continue;
+        }
+        if (trimmed.startsWith("## ")) {
+            if (inList) {
+                out.push(listType === "ul" ? "</ul>" : "</ol>");
+                inList = false;
+            }
+            out.push(
+                '<h3 style="font-size: 17px; font-weight: 700; color: #1e293b; margin: 20px 0 8px 0; border-left: 3px solid #5138FF; padding-left: 8px;">' +
+                    formatInlineMarkdown(escapeHtml(trimmed.slice(3))) +
+                    '</h3>'
+            );
+            continue;
+        }
+        if (trimmed.startsWith("### ")) {
+            if (inList) {
+                out.push(listType === "ul" ? "</ul>" : "</ol>");
+                inList = false;
+            }
+            out.push(
+                '<h4 style="font-size: 15px; font-weight: 700; color: #334155; margin: 16px 0 6px 0;">' +
+                    formatInlineMarkdown(escapeHtml(trimmed.slice(4))) +
+                    '</h4>'
+            );
+            continue;
+        }
+
+        // Horizontal Divider:
+        if (trimmed === "---" || trimmed === "***") {
+            if (inList) {
+                out.push(listType === "ul" ? "</ul>" : "</ol>");
+                inList = false;
+            }
+            out.push('<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 20px 0;">');
+            continue;
+        }
+
+        // Blockquotes:
+        if (trimmed.startsWith("> ")) {
+            if (inList) {
+                out.push(listType === "ul" ? "</ul>" : "</ol>");
+                inList = false;
+            }
+            out.push(
+                '<blockquote style="border-left: 4px solid #5138FF; background-color: #f8fafc; margin: 12px 0; padding: 12px 18px; border-radius: 0 8px 8px 0; color: #475569; font-style: italic; font-size: 14px; line-height: 1.6;">' +
+                    formatInlineMarkdown(escapeHtml(trimmed.slice(2))) +
+                    '</blockquote>'
+            );
+            continue;
+        }
+
+        // Bullet lists:
+        const bulletMatch = trimmed.match(/^[-*•]\s+(.+)$/);
+        if (bulletMatch && bulletMatch[1]) {
+            if (!inList || listType !== "ul") {
+                if (inList) out.push(listType === "ul" ? "</ul>" : "</ol>");
+                out.push('<ul style="margin: 10px 0 14px 0; padding-left: 20px;">');
+                inList = true;
+                listType = "ul";
+            }
+            out.push(
+                '<li style="margin-bottom: 6px; line-height: 1.6; color: #334155; font-size: 14px;">' +
+                    formatInlineMarkdown(escapeHtml(bulletMatch[1])) +
+                    '</li>'
+            );
+            continue;
+        }
+
+        // Numbered lists:
+        const numMatch = trimmed.match(/^(\d+)\.\s+(.+)$/);
+        if (numMatch && numMatch[2]) {
+            if (!inList || listType !== "ol") {
+                if (inList) out.push(listType === "ul" ? "</ul>" : "</ol>");
+                out.push('<ol style="margin: 10px 0 14px 0; padding-left: 20px;">');
+                inList = true;
+                listType = "ol";
+            }
+            out.push(
+                '<li style="margin-bottom: 6px; line-height: 1.6; color: #334155; font-size: 14px;">' +
+                    formatInlineMarkdown(escapeHtml(numMatch[2])) +
+                    '</li>'
+            );
+            continue;
+        }
+
+        if (inList) {
+            out.push(listType === "ul" ? "</ul>" : "</ol>");
+            inList = false;
+        }
+
+        out.push(
+            '<p style="margin: 0 0 14px 0; line-height: 1.65; color: #334155; font-size: 14px;">' +
+                formatInlineMarkdown(escapeHtml(trimmed)) +
+                '</p>'
+        );
+    }
+
+    if (inList) out.push(listType === "ul" ? "</ul>" : "</ol>");
+    if (inCode) {
+        out.push(
+            '<pre style="background-color: #0f172a; color: #f8fafc; padding: 14px; border-radius: 8px;"><code>' +
+                escapeHtml(codeBuffer.join("\n")) +
+                '</code></pre>'
+        );
+    }
+
+    return out.join("\n");
+}
+
+function buildStructuredHtmlEmail(
+    subject: string,
+    rawContent: string,
+    recipientEmail?: string
+): { htmlContent: string; textContent: string } {
+    const isAlreadyFullHtml = /<html[\s\S]*>/i.test(rawContent);
+    const bodyHtml = isAlreadyFullHtml ? rawContent : renderMarkdownTextToHtml(rawContent);
+
+    const formattedDate = new Date().toLocaleDateString("en-US", {
+        weekday: "short",
+        month: "short",
+        day: "numeric",
+        year: "numeric",
+    });
+
+    const fullHtml = `<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin: 0; padding: 24px 12px; background-color: #f1f5f9; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #1e293b; -webkit-font-smoothing: antialiased;">
+  <table align="center" border="0" cellpadding="0" cellspacing="0" width="100%" style="max-width: 640px; margin: 0 auto; background-color: #ffffff; border-radius: 14px; overflow: hidden; box-shadow: 0 4px 20px rgba(0,0,0,0.06); border: 1px solid #e2e8f0;">
+    <!-- Brand Header -->
+    <tr>
+      <td style="background: linear-gradient(135deg, #5138FF 0%, #6366F1 50%, #7C3AED 100%); padding: 32px 28px; text-align: left;">
+        <table border="0" cellpadding="0" cellspacing="0" width="100%">
+          <tr>
+            <td>
+              <span style="display: inline-block; background-color: rgba(255,255,255,0.22); color: #ffffff; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 1px; padding: 4px 10px; border-radius: 20px; margin-bottom: 12px;">Automated Workflow Digest</span>
+              <h1 style="margin: 0; color: #ffffff; font-size: 22px; font-weight: 800; line-height: 1.35; letter-spacing: -0.3px;">${escapeHtml(subject)}</h1>
+              <div style="margin-top: 8px; color: rgba(255,255,255,0.85); font-size: 12px; font-weight: 500;">📅 ${formattedDate}</div>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+    <!-- Inner Body Content -->
+    <tr>
+      <td style="padding: 32px 28px; font-size: 15px; line-height: 1.7; color: #334155;">
+        ${bodyHtml}
+      </td>
+    </tr>
+    <!-- Footer -->
+    <tr>
+      <td style="background-color: #f8fafc; padding: 22px 28px; border-top: 1px solid #e2e8f0; text-align: center; font-size: 12px; color: #64748b;">
+        <p style="margin: 0 0 6px 0; font-weight: 700; color: #334155;">NodeFlow AI Workflow Engine</p>
+        <p style="margin: 0; color: #94a3b8; font-size: 11px;">
+          Delivered to <strong style="color: #64748b;">${escapeHtml(recipientEmail || "recipient")}</strong> &bull; Generated automatically by your configured pipeline
+        </p>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+    // Strip tags for clean text fallback
+    const textContent = rawContent.replace(/<[^>]*>/g, "").trim();
+
+    return {
+        htmlContent: fullHtml,
+        textContent,
+    };
 }
 
 async function executeDatabaseQuery(
@@ -618,15 +1014,23 @@ async function executeNode(
     }
 
     if (label === "Send Email" || label === "Email") {
-        const to = interpolateTemplate(config["to"] ?? "", prevOutput).trim();
-        const subject = interpolateTemplate(config["subject"] ?? "", prevOutput).trim();
+        const cleanPrev = unwrapWorkflowPayload(prevOutput);
+        const to = interpolateTemplate(config["to"] ?? "", cleanPrev).trim();
+        const subject = interpolateTemplate(config["subject"] ?? "", cleanPrev).trim();
         const rawMessage = config["message"] ?? "";
         let message = "";
         if (rawMessage.trim()) {
-            message = interpolateTemplate(rawMessage, prevOutput);
-        } else if (prevOutput !== undefined && prevOutput !== null) {
-            message = extractReadableText(prevOutput);
+            message = interpolateTemplate(rawMessage, cleanPrev);
+        } else if (cleanPrev !== undefined && cleanPrev !== null) {
+            message = extractReadableText(cleanPrev);
         }
+
+        if (!to || !subject) {
+            throw new Error("Send Email node requires recipient ('to') and 'subject' fields.");
+        }
+
+        // Build human-readable, beautifully structured HTML & plain text email
+        const { htmlContent, textContent } = buildStructuredHtmlEmail(subject, message, to);
 
         const brevoApiKey = (
             process.env["BREVO_API_KEY"] ??
@@ -638,10 +1042,6 @@ async function executeNode(
 
         console.log(`[Send Email] Target: "${to}" | Subject: "${subject}" | Provider: ${brevoApiKey ? "Brevo (System Platform)" : "Simulated Dry-Run"}`);
 
-        if (!to || !subject) {
-            throw new Error("Send Email node requires recipient ('to') and 'subject' fields.");
-        }
-
         if (brevoApiKey) {
             try {
                 const brevo = new BrevoClient({ apiKey: brevoApiKey });
@@ -651,7 +1051,6 @@ async function executeNode(
                     .filter(Boolean)
                     .map((email) => ({ email }));
 
-                const isHtml = /<[a-z][\s\S]*>/i.test(message);
                 const sendResult = await brevo.transactionalEmails.sendTransacEmail({
                     sender: {
                         name: senderName,
@@ -659,10 +1058,8 @@ async function executeNode(
                     },
                     to: recipients,
                     subject,
-                    textContent: message,
-                    htmlContent: isHtml
-                        ? message
-                        : `<div style="font-family: Arial, sans-serif; line-height: 1.6; white-space: pre-wrap;">${message}</div>`,
+                    textContent,
+                    htmlContent,
                 });
 
                 const messageId =
@@ -680,6 +1077,8 @@ async function executeNode(
                         to,
                         from: senderEmail,
                         subject,
+                        previewText: textContent.slice(0, 300),
+                        renderedHtml: htmlContent,
                     },
                 };
             } catch (err: unknown) {
@@ -703,7 +1102,8 @@ async function executeNode(
                         from: sender,
                         to: to.split(",").map((addr) => addr.trim()).filter(Boolean),
                         subject,
-                        text: message,
+                        text: textContent,
+                        html: htmlContent,
                     }),
                 },
                 15000
@@ -723,6 +1123,8 @@ async function executeNode(
                     to,
                     from: senderEmail,
                     subject,
+                    previewText: textContent.slice(0, 300),
+                    renderedHtml: htmlContent,
                 },
             };
         }
@@ -736,7 +1138,8 @@ async function executeNode(
                 to,
                 from: senderEmail,
                 subject,
-                message,
+                previewText: textContent.slice(0, 300),
+                renderedHtml: htmlContent,
                 note: "Dry-run: provide a Brevo API key in node config, Credentials tab, or BREVO_API_KEY env to send live emails.",
             },
         };
@@ -967,13 +1370,10 @@ async function executeNode(
     }
 
     if (label === "Telegram Bot" || label === "Telegram") {
-        const botToken = (
-            config["botToken"] ??
-            credentials?.["telegramBotToken"] ??
-            process.env["TELEGRAM_BOT_TOKEN"] ??
-            ""
-        ).trim();
-        const chatId = interpolateTemplate(config["chatId"] ?? "", prevOutput).trim();
+        // System platform feature: always use TELEGRAM_BOT_TOKEN from backend environment
+        const botToken = (process.env["TELEGRAM_BOT_TOKEN"] ?? "").trim();
+        const rawChatId = (config["chatId"] ?? credentials?.["telegramChatId"] ?? "").trim();
+        const chatId = interpolateTemplate(rawChatId, prevOutput).trim();
         const rawMessage = config["message"] ?? "";
         const messageText = rawMessage.trim()
             ? interpolateTemplate(rawMessage, prevOutput)
@@ -981,10 +1381,10 @@ async function executeNode(
         const parseMode = (config["parseMode"] ?? "Markdown").trim();
 
         if (!botToken) {
-            throw new Error("Telegram Bot node requires a Bot Token (provide in node config, Credentials tab, or TELEGRAM_BOT_TOKEN in backend .env).");
+            throw new Error("System Telegram Bot token is not configured in backend .env (TELEGRAM_BOT_TOKEN).");
         }
         if (!chatId) {
-            throw new Error("Telegram Bot node requires a Chat ID.");
+            throw new Error("Telegram Bot node requires a Chat ID (provide in node config, Credentials tab, or tap Start on @HardikPaliwalBot).");
         }
         if (!messageText) {
             throw new Error("Telegram Bot node has no message text to send.");
@@ -999,7 +1399,7 @@ async function executeNode(
             payload["parse_mode"] = parseMode;
         }
 
-        const res = await fetchWithTimeout(
+        let res = await fetchWithTimeout(
             telegramUrl,
             {
                 method: "POST",
@@ -1009,8 +1409,26 @@ async function executeNode(
             15000
         );
 
-        const text = await res.text();
-        const parsed = safeParseJson(text);
+        let text = await res.text();
+        let parsed = safeParseJson(text);
+
+        // Safe retry: if Telegram markdown entity parsing fails, retry as plain text automatically
+        if ((!res.ok || (parsed && parsed["ok"] === false)) && payload["parse_mode"]) {
+            console.warn(`[Telegram Bot] Markdown formatting rejected by Telegram (${text}). Retrying as plain text...`);
+            delete payload["parse_mode"];
+            res = await fetchWithTimeout(
+                telegramUrl,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(payload),
+                },
+                15000
+            );
+            text = await res.text();
+            parsed = safeParseJson(text);
+        }
+
         if (!res.ok || (parsed && parsed["ok"] === false)) {
             throw new Error(`Telegram send failed: ${text}`);
         }

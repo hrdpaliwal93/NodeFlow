@@ -3,6 +3,7 @@ import { persist } from 'zustand/middleware'
 import axios from 'axios'
 import { addEdge, applyEdgeChanges, applyNodeChanges, type Edge, type Connection, type NodeChange, type EdgeChange } from '@xyflow/react'
 import { getDefaultConfig, type NodeExecutionState, type Nodedefine } from './lib/node-definitions'
+import type { WorkflowTemplate } from './lib/templates'
 
 export const API_BASE = import.meta.env.VITE_API_BASE || "http://localhost:8000"
 
@@ -19,6 +20,18 @@ export function createManualTriggerNode(): Nodedefine {
   }
 }
 
+export interface ExecutionStepRecord {
+  nodeId: string;
+  label: string;
+  status: "pending" | "executing" | "success" | "failed" | "skipped";
+  startTime?: number;
+  endTime?: number;
+  durationMs?: number;
+  output?: unknown;
+  error?: string;
+  config?: Record<string, string>;
+}
+
 export interface ExecutionResultSummary {
   success: boolean;
   nodeResults: Record<string, { nodeId: string; label: string; status: "success" | "failed"; output?: unknown; error?: string }>;
@@ -30,6 +43,8 @@ export interface WorkflowCredentials {
   geminiApiKey?: string;
   groqApiKey?: string;
   telegramBotToken?: string;
+  telegramChatId?: string;
+  telegramUsername?: string;
   notionApiKey?: string;
   notionDatabaseId?: string;
   mongoUri?: string;
@@ -55,6 +70,13 @@ interface WorkflowState {
   token: string | null;
   username: string | null;
 
+  // Execution tracking & inspector state:
+  executionSteps: ExecutionStepRecord[];
+  executionTotalDurationMs: number | null;
+  executionStatus: "idle" | "running" | "completed" | "failed";
+  selectedStepId: string | null;
+  isInspectorOpen: boolean;
+
   setAuth: (token: string, username: string) => void;
   logout: () => void;
   fetchCredentials: () => Promise<void>;
@@ -78,6 +100,10 @@ interface WorkflowState {
   onConnect: (connection: Connection) => void;
   setSelectedNode: (node: Nodedefine | null) => void;
   closeSelectedNode: () => void;
+  toggleInspector: (open?: boolean) => void;
+  setSelectedStepId: (nodeId: string | null) => void;
+  loadTemplate: (template: WorkflowTemplate) => void;
+  handleLiveWorkflowEvent: (event: any) => void;
 }
 
 function updateNodeExecution(
@@ -117,6 +143,135 @@ export const useWorkflowstore = create<WorkflowState>()(
       statusMessage: null,
       token: typeof window !== "undefined" ? localStorage.getItem("token") : null,
       username: typeof window !== "undefined" ? localStorage.getItem("username") : null,
+
+      // Execution tracking & inspector state:
+      executionSteps: [],
+      executionTotalDurationMs: null,
+      executionStatus: "idle",
+      selectedStepId: null,
+      isInspectorOpen: false,
+
+      toggleInspector: (open) =>
+        set((state) => ({
+          isInspectorOpen: open !== undefined ? open : !state.isInspectorOpen,
+        })),
+
+      setSelectedStepId: (nodeId) => set({ selectedStepId: nodeId }),
+
+      loadTemplate: (template: WorkflowTemplate) => {
+        set({
+          nodes: template.nodes,
+          edges: template.edges,
+          workflowTitle: template.title,
+          workflowId: null,
+          selectedNodeId: null,
+          open: false,
+          executionSteps: [],
+          executionTotalDurationMs: null,
+          executionStatus: "idle",
+          statusMessage: {
+            type: "success",
+            text: `Loaded template: "${template.title}". Click "Run Workflow" to execute.`,
+          },
+        });
+      },
+
+      handleLiveWorkflowEvent: (event: any) => {
+        if (!event) return;
+        if (event.type === "execution_started") {
+          set((state) => ({
+            isRunning: true,
+            executionStatus: "running",
+            isInspectorOpen: true,
+            statusMessage: {
+              type: "success",
+              text: `⏰ Scheduled workflow run triggered (${new Date().toLocaleTimeString()})...`,
+            },
+            nodes: state.nodes.map((n) => ({
+              ...n,
+              data: {
+                ...n.data,
+                execution: { status: "pending" },
+              },
+            })),
+            executionSteps: state.nodes.map((n) => ({
+              nodeId: n.id,
+              label: n.data.label || n.type,
+              status: "pending",
+              config: n.data.config,
+            })),
+          }));
+        } else if (event.type === "node_start") {
+          const now = Date.now();
+          set((state) => ({
+            nodes: updateNodeExecution(state.nodes, event.nodeId, { status: "executing" }),
+            selectedStepId: event.nodeId,
+            executionSteps: state.executionSteps.map((s) =>
+              s.nodeId === event.nodeId ? { ...s, status: "executing", startTime: now } : s
+            ),
+          }));
+        } else if (event.type === "node_success") {
+          const now = Date.now();
+          set((state) => ({
+            nodes: updateNodeExecution(state.nodes, event.nodeId, { status: "success", output: event.output }),
+            executionSteps: state.executionSteps.map((s) =>
+              s.nodeId === event.nodeId
+                ? {
+                    ...s,
+                    status: "success",
+                    output: event.output,
+                    endTime: now,
+                    durationMs: event.durationMs || (s.startTime ? Math.max(1, now - s.startTime) : 1),
+                  }
+                : s
+            ),
+          }));
+        } else if (event.type === "node_error") {
+          const now = Date.now();
+          set((state) => ({
+            nodes: updateNodeExecution(state.nodes, event.nodeId, { status: "failed", error: event.error }),
+            executionSteps: state.executionSteps.map((s) =>
+              s.nodeId === event.nodeId
+                ? {
+                    ...s,
+                    status: "failed",
+                    error: event.error,
+                    endTime: now,
+                    durationMs: event.durationMs || (s.startTime ? Math.max(1, now - s.startTime) : 1),
+                  }
+                : s
+            ),
+          }));
+        } else if (event.type === "node_skipped") {
+          set((state) => ({
+            nodes: updateNodeExecution(state.nodes, event.nodeId, { status: "skipped" }),
+            executionSteps: state.executionSteps.map((s) =>
+              s.nodeId === event.nodeId ? { ...s, status: "skipped" } : s
+            ),
+          }));
+        } else if (event.type === "done") {
+          set({
+            isRunning: false,
+            executionStatus: "completed",
+            executionTotalDurationMs: event.durationMs || null,
+            statusMessage: {
+              type: "success",
+              text: `⏰ Scheduled workflow completed successfully in ${(
+                (event.durationMs || 1000) / 1000
+              ).toFixed(2)}s!`,
+            },
+          });
+        } else if (event.type === "error") {
+          set({
+            isRunning: false,
+            executionStatus: "failed",
+            statusMessage: {
+              type: "error",
+              text: `Scheduled run failed: ${event.message || "Workflow execution failed"}`,
+            },
+          });
+        }
+      },
 
       fetchCredentials: async () => {
         const token = get().token || (typeof window !== "undefined" ? localStorage.getItem("token") : null)
@@ -468,6 +623,9 @@ export const useWorkflowstore = create<WorkflowState>()(
             if (!cfg.botToken && credentials.telegramBotToken) {
               cfg.botToken = credentials.telegramBotToken
             }
+            if (!cfg.chatId && credentials.telegramChatId) {
+              cfg.chatId = credentials.telegramChatId
+            }
           } else if (label === "Notion") {
             if (!cfg.pageUrl && !cfg.databaseId && credentials.notionDatabaseId) {
               cfg.pageUrl = String(credentials.notionDatabaseId)
@@ -488,9 +646,24 @@ export const useWorkflowstore = create<WorkflowState>()(
           }
         })
 
+        const overallStartTime = Date.now();
+        const initialSteps: ExecutionStepRecord[] = sanitizedNodes
+          .filter((n) => reachable.has(n.id))
+          .map((n) => ({
+            nodeId: n.id,
+            label: n.data.label || n.type,
+            status: "pending",
+            config: n.data.config,
+          }));
+
         set({
           isRunning: true,
-          statusMessage: { type: "success", text: "Running workflow..." },
+          executionStatus: "running",
+          executionSteps: initialSteps,
+          executionTotalDurationMs: null,
+          isInspectorOpen: true,
+          selectedStepId: initialSteps[0]?.nodeId || null,
+          statusMessage: { type: "success", text: "Running workflow pipeline..." },
           nodes: nodes.map((n) => ({
             ...n,
             data: {
@@ -549,23 +722,58 @@ export const useWorkflowstore = create<WorkflowState>()(
 
               const event = JSON.parse(dataLine.slice(5).trim())
               if (event.type === "node_start") {
+                const now = Date.now();
                 set((state) => ({
                   nodes: updateNodeExecution(state.nodes, event.nodeId, {
                     status: "executing",
                   }),
+                  selectedStepId: event.nodeId,
+                  executionSteps: state.executionSteps.map((s) =>
+                    s.nodeId === event.nodeId
+                      ? { ...s, status: "executing" as const, startTime: now }
+                      : s
+                  ),
                 }))
               } else if (event.type === "node_success") {
+                const now = Date.now();
                 set((state) => ({
                   nodes: updateNodeExecution(state.nodes, event.nodeId, {
                     status: "success",
                     output: event.output,
                   }),
+                  executionSteps: state.executionSteps.map((s) => {
+                    if (s.nodeId === event.nodeId) {
+                      const start = s.startTime || now;
+                      return {
+                        ...s,
+                        status: "success" as const,
+                        output: event.output,
+                        endTime: now,
+                        durationMs: Math.max(1, now - start),
+                      };
+                    }
+                    return s;
+                  }),
                 }))
               } else if (event.type === "node_error") {
+                const now = Date.now();
                 set((state) => ({
                   nodes: updateNodeExecution(state.nodes, event.nodeId, {
                     status: "failed",
                     error: event.error,
+                  }),
+                  executionSteps: state.executionSteps.map((s) => {
+                    if (s.nodeId === event.nodeId) {
+                      const start = s.startTime || now;
+                      return {
+                        ...s,
+                        status: "failed" as const,
+                        error: event.error,
+                        endTime: now,
+                        durationMs: Math.max(1, now - start),
+                      };
+                    }
+                    return s;
                   }),
                 }))
               } else if (event.type === "node_skipped") {
@@ -573,6 +781,9 @@ export const useWorkflowstore = create<WorkflowState>()(
                   nodes: updateNodeExecution(state.nodes, event.nodeId, {
                     status: "skipped",
                   }),
+                  executionSteps: state.executionSteps.map((s) =>
+                    s.nodeId === event.nodeId ? { ...s, status: "skipped" as const } : s
+                  ),
                 }))
               } else if (event.type === "done") {
                 finalResult = event.result as ExecutionResultSummary
@@ -582,12 +793,18 @@ export const useWorkflowstore = create<WorkflowState>()(
             }
           }
 
+          const totalDuration = Date.now() - overallStartTime;
+          set({
+            executionTotalDurationMs: totalDuration,
+            executionStatus: finalResult?.success ? "completed" : "failed",
+          });
+
           if (finalResult) {
             if (finalResult.success) {
               set({
                 statusMessage: {
                   type: "success",
-                  text: `Workflow completed (${finalResult.executionOrder.length} nodes). Double-click any node to inspect its output.`,
+                  text: `Workflow completed (${finalResult.executionOrder.length} nodes) in ${(totalDuration / 1000).toFixed(2)}s. Inspect details below.`,
                 },
               })
             } else {
@@ -608,6 +825,7 @@ export const useWorkflowstore = create<WorkflowState>()(
           return finalResult
         } catch (err: any) {
           set({
+            executionStatus: "failed",
             statusMessage: {
               type: "error",
               text: err?.message || "Failed to execute workflow",
@@ -628,6 +846,10 @@ export const useWorkflowstore = create<WorkflowState>()(
           selectedNodeId: null,
           open: false,
           statusMessage: null,
+          executionSteps: [],
+          executionTotalDurationMs: null,
+          executionStatus: "idle",
+          selectedStepId: null,
         })
       },
 

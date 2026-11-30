@@ -1,4 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react"
+import axios from "axios"
+import { Send, CheckCircle2, AlertCircle } from "lucide-react"
 import {
     Sheet,
     SheetClose,
@@ -10,7 +12,8 @@ import {
 } from "@/components/ui/sheet"
 import { Button } from "./ui/button"
 import { configSchema, getDefaultConfig, type Nodedefine } from "@/lib/node-definitions"
-import { useWorkflowstore } from "@/store"
+import { useWorkflowstore, API_BASE } from "@/store"
+import { ScheduleConfigBuilder } from "./ScheduleConfigBuilder"
 
 export function Config({
     open,
@@ -24,6 +27,82 @@ export function Config({
     const updateNodeConfig = useWorkflowstore((state) => state.updateNodeConfig)
     const credentials = useWorkflowstore((state) => state.credentials || {})
     const [formValues, setFormValues] = useState<Record<string, string>>({})
+    const token = useWorkflowstore((state) => state.token)
+    const [telegramLoading, setTelegramLoading] = useState(false)
+    const [telegramMsg, setTelegramMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null)
+    const [botLink, setBotLink] = useState<string>("https://t.me/HardikPaliwalBot")
+    const [connectCode, setConnectCode] = useState<string>("")
+
+    useEffect(() => {
+        if (!open) return
+        const fetchCode = async () => {
+            const userToken = token || localStorage.getItem("token")
+            if (!userToken) return
+            try {
+                const res = await axios.get(`${API_BASE}/telegram/connect-code`, {
+                    headers: { Authorization: userToken }
+                })
+                if (res.data.connectCode) setConnectCode(res.data.connectCode)
+                if (res.data.deepLink) setBotLink(res.data.deepLink)
+            } catch {}
+        }
+        fetchCode()
+    }, [open, token])
+
+    const handleDetectTelegramChat = async () => {
+        setTelegramLoading(true)
+        setTelegramMsg(null)
+        try {
+            const url = connectCode
+                ? `${API_BASE}/telegram/updates?code=${encodeURIComponent(connectCode)}`
+                : `${API_BASE}/telegram/updates`
+            const res = await axios.get(url)
+            if (res.data.botLink) setBotLink(res.data.botLink)
+            const targetChat = res.data.matchedChat || (res.data.chats && res.data.chats.length > 0 ? res.data.chats[0] : null)
+            if (targetChat) {
+                handleChange("chatId", targetChat.chatId)
+                setTelegramMsg({
+                    type: 'success',
+                    text: `✓ Uniquely paired to ${targetChat.name}${targetChat.username ? ` (@${targetChat.username})` : ''} (Chat ID: ${targetChat.chatId})!`
+                })
+            } else {
+                setTelegramMsg({
+                    type: 'error',
+                    text: `No matching Start command found for your code (${connectCode || 'pairing token'}). Please tap "Open Bot" and click Start in Telegram!`
+                })
+            }
+        } catch (err: any) {
+            setTelegramMsg({
+                type: 'error',
+                text: err?.response?.data?.message || err?.message || 'Failed to check Telegram updates.'
+            })
+        } finally {
+            setTelegramLoading(false)
+        }
+    }
+
+    const handleTestTelegram = async () => {
+        if (!formValues.chatId) {
+            setTelegramMsg({ type: 'error', text: 'Please enter or detect a Chat ID first.' })
+            return
+        }
+        setTelegramLoading(true)
+        setTelegramMsg(null)
+        try {
+            const res = await axios.post(`${API_BASE}/telegram/test`, {
+                chatId: formValues.chatId,
+                message: formValues.message || '🔔 Test notification from NodeFlow Workflow Orchestrator!',
+            })
+            setTelegramMsg({ type: 'success', text: res.data.message || 'Test notification sent to Telegram!' })
+        } catch (err: any) {
+            setTelegramMsg({
+                type: 'error',
+                text: err?.response?.data?.message || err?.message || 'Failed to send test message.'
+            })
+        } finally {
+            setTelegramLoading(false)
+        }
+    }
 
     const schema = node?.data?.label ? configSchema[node.data.label] : undefined
     const execution = node?.data?.execution
@@ -35,8 +114,8 @@ export function Config({
         if (nodeLabel === "AI Extractor" && fieldKey === "apikey") {
             return credentials.geminiApiKey || credentials.groqApiKey ? "Saved AI API key in Credentials tab" : null
         }
-        if ((nodeLabel === "Telegram Bot" || nodeLabel === "Telegram") && fieldKey === "botToken") {
-            return credentials.telegramBotToken ? "Saved Telegram Bot Token in Credentials tab" : null
+        if ((nodeLabel === "Telegram Bot" || nodeLabel === "Telegram") && fieldKey === "chatId") {
+            return credentials.telegramChatId ? `Connected personal chat (ID: ${credentials.telegramChatId}) active` : null
         }
         if (nodeLabel === "Notion" && (fieldKey === "pageUrl" || fieldKey === "databaseId")) {
             return credentials.notionConnected || credentials.notionApiKey ? "Notion connected in Credentials panel" : null
@@ -96,10 +175,22 @@ export function Config({
                                         htmlFor={`config-${key}`}
                                         className="text-xs font-semibold uppercase tracking-wider text-muted-foreground"
                                     >
-                                        {key}
+                                        {key === "expression" && node.data.label === "Schedule Trigger" ? "Schedule Timer Builder" : key}
                                     </label>
 
-                                    {field.type === "input" && (
+                                    {node.data.label === "Schedule Trigger" && key === "expression" ? (
+                                        <ScheduleConfigBuilder
+                                            value={formValues.expression ?? "0 8 * * *"}
+                                            descriptionValue={formValues.description}
+                                            onChange={(expr, desc) => {
+                                                setFormValues((prev) => ({
+                                                    ...prev,
+                                                    expression: expr,
+                                                    description: desc,
+                                                }))
+                                            }}
+                                        />
+                                    ) : field.type === "input" ? (
                                         <input
                                             id={`config-${key}`}
                                             type="text"
@@ -108,6 +199,66 @@ export function Config({
                                             placeholder={field.placeholder ?? `Enter ${key}`}
                                             className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm"
                                         />
+                                    ) : null}
+
+                                    {/* Telegram Helper Card */}
+                                    {(node.data.label === "Telegram Bot" || node.data.label === "Telegram") && key === "chatId" && (
+                                        <div className="rounded-xl border border-sky-200/80 bg-sky-50/70 p-3 text-xs space-y-2 mt-1">
+                                            <div className="flex items-center justify-between">
+                                                <span className="font-bold text-sky-950 flex items-center gap-1.5">
+                                                    <Send className="h-3.5 w-3.5 text-sky-600" />
+                                                    Telegram Setup Guide
+                                                </span>
+                                                <a
+                                                    href={botLink}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="inline-flex items-center gap-1 rounded-md bg-sky-600 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-sky-700 transition"
+                                                >
+                                                    Open @HardikPaliwalBot ↗
+                                                </a>
+                                            </div>
+                                            <p className="text-[11px] text-slate-600 leading-relaxed">
+                                                1. Open the bot on Telegram and tap <strong>Start</strong>.<br />
+                                                2. Click <strong>Detect My Chat ID</strong> to automatically read your numerical ID.
+                                            </p>
+
+                                            <div className="flex items-center gap-2 pt-1 flex-wrap">
+                                                <button
+                                                    type="button"
+                                                    disabled={telegramLoading}
+                                                    onClick={handleDetectTelegramChat}
+                                                    className="h-7 px-3 rounded-lg bg-sky-600 hover:bg-sky-700 text-white font-semibold text-[11px] cursor-pointer disabled:opacity-50 transition"
+                                                >
+                                                    {telegramLoading ? "Detecting..." : "Detect My Chat ID"}
+                                                </button>
+                                                <button
+                                                    type="button"
+                                                    disabled={telegramLoading || !formValues.chatId}
+                                                    onClick={handleTestTelegram}
+                                                    className="h-7 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-[11px] cursor-pointer disabled:opacity-50 transition"
+                                                >
+                                                    Send Test Message
+                                                </button>
+                                            </div>
+
+                                            {telegramMsg && (
+                                                <div
+                                                    className={`p-2 rounded-lg text-[11px] flex items-start gap-1.5 ${
+                                                        telegramMsg.type === "success"
+                                                            ? "bg-emerald-50 text-emerald-800 border border-emerald-200"
+                                                            : "bg-amber-50 text-amber-800 border border-amber-200"
+                                                    }`}
+                                                >
+                                                    {telegramMsg.type === "success" ? (
+                                                        <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 shrink-0 mt-0.5" />
+                                                    ) : (
+                                                        <AlertCircle className="h-3.5 w-3.5 text-amber-600 shrink-0 mt-0.5" />
+                                                    )}
+                                                    <span>{telegramMsg.text}</span>
+                                                </div>
+                                            )}
+                                        </div>
                                     )}
 
                                     {getCredentialHint(node.data.label, key) && !formValues[key] && (

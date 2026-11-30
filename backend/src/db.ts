@@ -12,7 +12,10 @@ const workflowSchema = new mongoose.Schema({
     title: { type: String, default: "New Workflow" },
     nodes: {type:[Schema.Types.Mixed], default:[]},
     edges: {type:[Schema.Types.Mixed], default:[]},
-   
+    lastRunAt: { type: Date },
+    lastRunStatus: { type: String, enum: ["success", "failed"] },
+    lastRunDurationMs: { type: Number },
+    lastRunTrigger: { type: String, default: "manual" },
 },{timestamps:true})
 
 
@@ -35,6 +38,8 @@ const credentialSchema = new mongoose.Schema({
     geminiApiKey: { type: String, default: "" },
     groqApiKey: { type: String, default: "" },
     telegramBotToken: { type: String, default: "" },
+    telegramChatId: { type: String, default: "" },
+    telegramUsername: { type: String, default: "" },
     notionApiKey: { type: String, default: "" },
     notionDatabaseId: { type: String, default: "" },
     mongoUri: { type: String, default: "" },

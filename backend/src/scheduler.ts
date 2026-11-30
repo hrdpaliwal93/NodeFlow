@@ -1,6 +1,7 @@
 import cron, { type ScheduledTask } from 'node-cron'
-import { workflowModel } from './db.js'
+import { workflowModel, credentialModel } from './db.js'
 import { executeWorkflow, type WorkflowEdge, type WorkflowNode } from './executor.js'
+import { broadcastWorkflowEvent } from './broadcaster.js'
 
 const activeCronTasks = new Map<string, ScheduledTask>()
 
@@ -35,14 +36,75 @@ export async function syncSingleWorkflow(workflowId: string): Promise<void> {
 
         const task = cron.schedule(expression, async () => {
             console.log(`[Scheduler] Executing scheduled workflow "${workflow.title}" (${workflowId})`)
+            const startTime = Date.now()
+
+            // Broadcast execution start to any live clients on UI:
+            broadcastWorkflowEvent(workflowId, {
+                type: 'execution_started',
+                triggeredBy: 'schedule',
+                title: workflow.title,
+            })
+
             try {
-                const result = await executeWorkflow(nodes, edges, {
-                    triggeredBy: 'cron',
-                    scheduledTime: new Date().toISOString(),
+                // Fetch user credentials so scheduled node executions have access to AI, Notion, etc:
+                const userCredDoc = workflow.userID
+                    ? await credentialModel.findOne({ userId: workflow.userID })
+                    : null
+                const mergedCredentials: Record<string, string> = {}
+                if (userCredDoc) {
+                    if (userCredDoc.geminiApiKey) mergedCredentials.geminiApiKey = userCredDoc.geminiApiKey
+                    if (userCredDoc.groqApiKey) mergedCredentials.groqApiKey = userCredDoc.groqApiKey
+                    if (userCredDoc.telegramBotToken) mergedCredentials.telegramBotToken = userCredDoc.telegramBotToken
+                    if (userCredDoc.telegramChatId) mergedCredentials.telegramChatId = userCredDoc.telegramChatId
+                    if (userCredDoc.notionApiKey) mergedCredentials.notionApiKey = userCredDoc.notionApiKey
+                    if (userCredDoc.mongoUri) mergedCredentials.mongoUri = userCredDoc.mongoUri
+                }
+
+                const result = await executeWorkflow(
+                    nodes,
+                    edges,
+                    { trigger: 'schedule', scheduledTime: new Date().toISOString() },
+                    (event) => {
+                        broadcastWorkflowEvent(workflowId, event)
+                    },
+                    mergedCredentials
+                )
+
+                const durationMs = Date.now() - startTime
+                console.log(`[Scheduler] Workflow "${workflow.title}" finished in ${durationMs}ms. Success: ${result.success}`)
+
+                // Update workflow status in database:
+                await workflowModel.findByIdAndUpdate(workflowId, {
+                    lastRunAt: new Date(),
+                    lastRunStatus: result.success ? 'success' : 'failed',
+                    lastRunDurationMs: durationMs,
+                    lastRunTrigger: 'schedule',
+                }).catch(() => {})
+
+                // Broadcast completion event to UI:
+                broadcastWorkflowEvent(workflowId, {
+                    type: 'done',
+                    result,
+                    durationMs,
+                    triggeredBy: 'schedule',
                 })
-                console.log(`[Scheduler] Workflow "${workflow.title}" finished. Success: ${result.success}`)
-            } catch (err: unknown) {
+            } catch (err: any) {
+                const durationMs = Date.now() - startTime
                 console.error(`[Scheduler] Workflow "${workflow.title}" execution failed:`, err)
+
+                await workflowModel.findByIdAndUpdate(workflowId, {
+                    lastRunAt: new Date(),
+                    lastRunStatus: 'failed',
+                    lastRunDurationMs: durationMs,
+                    lastRunTrigger: 'schedule',
+                }).catch(() => {})
+
+                broadcastWorkflowEvent(workflowId, {
+                    type: 'error',
+                    message: err?.message || 'Scheduled workflow execution failed',
+                    durationMs,
+                    triggeredBy: 'schedule',
+                })
             }
         })
 
@@ -54,7 +116,7 @@ export async function syncSingleWorkflow(workflowId: string): Promise<void> {
 }
 
 export async function syncWorkflowCronJobs(): Promise<void> {
-    for (const [id, task] of activeCronTasks.entries()) {
+    for (const [, task] of activeCronTasks.entries()) {
         task.stop()
     }
     activeCronTasks.clear()

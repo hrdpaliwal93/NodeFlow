@@ -12,6 +12,9 @@ import {
   Layers,
   GitBranch,
   AlertCircle,
+  Clock,
+  CheckCircle2,
+  XCircle,
 } from 'lucide-react'
 import { API_BASE, useWorkflowstore } from '@/store'
 import { Button } from './ui/button'
@@ -23,6 +26,10 @@ interface SavedWorkflow {
   edges?: unknown[]
   updatedAt?: string
   createdAt?: string
+  lastRunAt?: string
+  lastRunStatus?: 'success' | 'failed'
+  lastRunDurationMs?: number
+  lastRunTrigger?: 'manual' | 'schedule'
 }
 
 function getErrorMessage(err: unknown, fallback: string): string {
@@ -282,6 +289,35 @@ export default function Home() {
                           <div className="mt-3 flex items-center gap-1 text-[11px] text-slate-400">
                             <Calendar className="h-3 w-3" />
                             <span>Updated {new Date(wf.updatedAt).toLocaleDateString()}</span>
+                          </div>
+                        )}
+
+                        {/* Last Run Status (Scheduled or Manual) */}
+                        {wf.lastRunAt && (
+                          <div className="mt-2.5 flex items-center gap-1.5 flex-wrap">
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] font-semibold ${
+                                wf.lastRunStatus === 'success'
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/60'
+                                  : 'bg-rose-50 text-rose-700 border border-rose-200/60'
+                              }`}
+                            >
+                              {wf.lastRunStatus === 'success' ? (
+                                <CheckCircle2 className="h-3 w-3 text-emerald-600" />
+                              ) : (
+                                <XCircle className="h-3 w-3 text-rose-600" />
+                              )}
+                              <span>
+                                {wf.lastRunTrigger === 'schedule' ? 'Scheduled run' : 'Ran'}{' '}
+                                {new Date(wf.lastRunAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                              </span>
+                            </span>
+                            {wf.lastRunDurationMs !== undefined && (
+                              <span className="inline-flex items-center gap-0.5 text-[10px] text-slate-400">
+                                <Clock className="h-2.5 w-2.5" />
+                                {(wf.lastRunDurationMs / 1000).toFixed(1)}s
+                              </span>
+                            )}
                           </div>
                         )}
                       </div>

@@ -4,10 +4,17 @@ import cors from 'cors'
 import jwt from 'jsonwebtoken'
 import bcrypt from 'bcryptjs'
 import mongoose from 'mongoose'
+import fs from 'fs'
+import path from 'path'
+import { fileURLToPath } from 'url'
 import { userModel, nodeModel , workflowModel, credentialModel} from './db.js'
 import Auth from './auth.js'
 import { executeWorkflow, type ExecutionProgressEvent, type WorkflowEdge, type WorkflowNode } from './executor.js'
 import { syncSingleWorkflow, syncWorkflowCronJobs } from './scheduler.js'
+import { addSubscriber } from './broadcaster.js'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
 const app = express()
 
 const allowedOrigins = (process.env.FRONTEND_URL ?? '')
@@ -96,95 +103,20 @@ app.get('/nodes', async (req,res)=>{
             return
         }
 
-        // Allow Manual Trigger and Schedule Trigger as triggers
-        const seenTriggers = new Set<string>()
-        const filteredNodes = nodes.filter((n) => {
-            if (n.type !== "trigger") return true
-            const key = /schedule|cron/i.test(n.label ?? '') ? 'schedule' : 'manual'
-            if (seenTriggers.has(key)) return false
-            seenTriggers.add(key)
-            return true
-        })
+        // Deduplicate by label to prevent duplicate entries if any exist in DB
+        const uniqueNodesMap = new Map();
+        for (const node of (nodes || [])) {
+            if (node.label && !uniqueNodesMap.has(node.label)) {
+                uniqueNodesMap.set(node.label, node);
+            }
+        }
+        const nodelist = Array.from(uniqueNodesMap.values());
 
-        if (!filteredNodes.some((n) => n.type === 'trigger' && /schedule|cron/i.test(n.label ?? ''))) {
-            filteredNodes.push({
-                _id: "builtin-schedule-trigger",
-                type: "trigger",
-                label: "Schedule Trigger",
-                description: "Starts workflow automatically at a specified date and time or recurring interval.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "Display Output")) {
-            filteredNodes.push({
-                _id: "builtin-display-output",
-                type: "action",
-                label: "Display Output",
-                description: "Displays formatted text or previous node output directly on the canvas.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "Web Search")) {
-            filteredNodes.push({
-                _id: "builtin-web-search",
-                type: "action",
-                label: "Web Search",
-                description: "Searches the web using Tavily API to fetch relevant sources and content.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "Telegram Bot")) {
-            filteredNodes.push({
-                _id: "builtin-telegram-bot",
-                type: "action",
-                label: "Telegram Bot",
-                description: "Sends message notifications or alerts to a specified Telegram chat or channel.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "Notion")) {
-            filteredNodes.push({
-                _id: "builtin-notion",
-                type: "action",
-                label: "Notion",
-                description: "Creates pages or database records inside Notion.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "AI Extractor")) {
-            filteredNodes.push({
-                _id: "builtin-ai-extractor",
-                type: "action",
-                label: "AI Extractor",
-                description: "Extracts structured JSON fields from text using an AI model.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "Data Extractor")) {
-            filteredNodes.push({
-                _id: "builtin-data-extractor",
-                type: "action",
-                label: "Data Extractor",
-                description: "Extracts URLs, email addresses, phone numbers, or custom regex matches from text.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "Code Runner")) {
-            filteredNodes.push({
-                _id: "builtin-code-runner",
-                type: "action",
-                label: "Code Runner",
-                description: "Executes custom sandboxed JavaScript code to process and transform data.",
-            } as any)
-        }
-        if (!filteredNodes.some((n) => n.label === "Delay")) {
-            filteredNodes.push({
-                _id: "builtin-delay",
-                type: "action",
-                label: "Delay",
-                description: "Pauses workflow execution for a specified duration.",
-            } as any)
-        }
-
-        res.json({message:"all nodes", success:true, nodelist:filteredNodes})
+        res.json({message:"all nodes", success:true, nodelist})
     }catch(e:any){
         console.error(e.message)
         res.status(500).json({message:e.message, success:false})
     }
-
 })
 
 app.get('/workflows',Auth,  async (req,res)=>{
@@ -307,6 +239,8 @@ app.get('/credentials', Auth, async (req: Request, res: Response) => {
                 geminiApiKey: cred.geminiApiKey || "",
                 groqApiKey: cred.groqApiKey || "",
                 telegramBotToken: cred.telegramBotToken || "",
+                telegramChatId: cred.telegramChatId || "",
+                telegramUsername: cred.telegramUsername || "",
                 notionApiKey: cred.notionApiKey || "",
                 notionDatabaseId: cred.notionDatabaseId || "",
                 mongoUri: cred.mongoUri || "",
@@ -327,6 +261,8 @@ app.put('/credentials', Auth, async (req: Request, res: Response) => {
         geminiApiKey,
         groqApiKey,
         telegramBotToken,
+        telegramChatId,
+        telegramUsername,
         notionApiKey,
         notionDatabaseId,
         mongoUri,
@@ -337,6 +273,8 @@ app.put('/credentials', Auth, async (req: Request, res: Response) => {
         if (geminiApiKey !== undefined) updateData.geminiApiKey = String(geminiApiKey).trim()
         if (groqApiKey !== undefined) updateData.groqApiKey = String(groqApiKey).trim()
         if (telegramBotToken !== undefined) updateData.telegramBotToken = String(telegramBotToken).trim()
+        if (telegramChatId !== undefined) updateData.telegramChatId = String(telegramChatId).trim()
+        if (telegramUsername !== undefined) updateData.telegramUsername = String(telegramUsername).trim()
         if (notionApiKey !== undefined) {
             updateData.notionApiKey = String(notionApiKey).trim()
             updateData.notionConnected = Boolean(updateData.notionApiKey)
@@ -357,6 +295,8 @@ app.put('/credentials', Auth, async (req: Request, res: Response) => {
                 geminiApiKey: cred.geminiApiKey || "",
                 groqApiKey: cred.groqApiKey || "",
                 telegramBotToken: cred.telegramBotToken || "",
+                telegramChatId: cred.telegramChatId || "",
+                telegramUsername: cred.telegramUsername || "",
                 notionApiKey: cred.notionApiKey || "",
                 notionDatabaseId: cred.notionDatabaseId || "",
                 mongoUri: cred.mongoUri || "",
@@ -550,6 +490,168 @@ app.get('/auth/notion/callback', async (req: Request, res: Response) => {
     }
 })
 
+app.get('/telegram/connect-code', Auth, async (req: Request, res: Response) => {
+    try {
+        const userId = req.id as string
+        const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim()
+        if (!token) {
+            res.status(500).json({ success: false, message: "System TELEGRAM_BOT_TOKEN is not configured in backend .env." })
+            return
+        }
+
+        const botInfoRes = await fetch(`https://api.telegram.org/bot${token}/getMe`)
+        const botInfo = await botInfoRes.json() as any
+        const botUsername = botInfo?.result?.username || "HardikPaliwalBot"
+
+        // Unique deterministic 6-character token per user account (e.g. NF_9A8F2C)
+        const codeSuffix = userId.slice(-6).toUpperCase()
+        const connectCode = `NF_${codeSuffix}`
+        const deepLink = `https://t.me/${botUsername}?start=${connectCode}`
+
+        res.json({
+            success: true,
+            botUsername,
+            connectCode,
+            deepLink,
+        })
+    } catch (err: any) {
+        console.error("GET /telegram/connect-code error:", err.message)
+        res.status(500).json({ success: false, message: err.message })
+    }
+})
+
+app.get('/telegram/updates', async (req: Request, res: Response) => {
+    try {
+        const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim()
+        if (!token) {
+            res.status(500).json({ success: false, message: "System TELEGRAM_BOT_TOKEN is not configured in backend .env." })
+            return
+        }
+
+        const targetCode = ((req.query.code as string) ?? "").trim().toUpperCase()
+
+        const botInfoRes = await fetch(`https://api.telegram.org/bot${token}/getMe`)
+        const botInfo = await botInfoRes.json() as any
+        const botUsername = botInfo?.result?.username || "HardikPaliwalBot"
+
+        const updatesRes = await fetch(`https://api.telegram.org/bot${token}/getUpdates?limit=50`)
+        const updatesData = await updatesRes.json() as any
+
+        let matchedChat: { chatId: string; username?: string; name: string; lastMessage?: string } | null = null
+        const chatsMap = new Map<string, { chatId: string; username?: string; name: string; lastMessage?: string; date?: number }>()
+
+        if (updatesData.ok && Array.isArray(updatesData.result)) {
+            // Iterate newest to oldest
+            for (let i = updatesData.result.length - 1; i >= 0; i--) {
+                const item = updatesData.result[i]
+                const msg = item.message || item.channel_post || item.edited_message
+                if (msg && msg.chat) {
+                    const id = String(msg.chat.id)
+                    const name = [msg.chat.first_name, msg.chat.last_name].filter(Boolean).join(" ") || msg.chat.title || "User"
+                    const text = msg.text || ""
+
+                    if (!chatsMap.has(id)) {
+                        chatsMap.set(id, {
+                            chatId: id,
+                            username: msg.chat.username,
+                            name,
+                            lastMessage: text,
+                            date: msg.date,
+                        })
+                    }
+
+                    // Deterministic match against this user's unique deep-link token
+                    if (targetCode && text.toUpperCase().includes(targetCode) && !matchedChat) {
+                        matchedChat = {
+                            chatId: id,
+                            username: msg.chat.username,
+                            name,
+                            lastMessage: text,
+                        }
+                    }
+                }
+            }
+        }
+
+        // If newly matched via deep link, send an instant verification ping to their phone!
+        if (matchedChat) {
+            fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                    chat_id: matchedChat.chatId,
+                    text: `🎉 Verified! Your Telegram account (${matchedChat.name}) is now securely paired with NodeFlow Workflow Orchestrator.\n\nYou will receive automated alerts and workflow notifications here.`,
+                }),
+            }).catch(() => {})
+        }
+
+        res.json({
+            success: true,
+            botUsername,
+            botLink: `https://t.me/${botUsername}`,
+            matchedChat,
+            chats: Array.from(chatsMap.values()),
+        })
+    } catch (err: any) {
+        console.error("GET /telegram/updates error:", err.message)
+        res.status(500).json({ success: false, message: err.message })
+    }
+})
+
+app.post('/telegram/test', async (req: Request, res: Response) => {
+    try {
+        const { chatId, message } = req.body ?? {}
+        const token = (process.env.TELEGRAM_BOT_TOKEN ?? "").trim()
+        if (!token) {
+            res.status(500).json({ success: false, message: "System TELEGRAM_BOT_TOKEN is not configured in backend .env." })
+            return
+        }
+        if (!chatId) {
+            res.status(400).json({ success: false, message: "Please provide a valid Telegram Chat ID." })
+            return
+        }
+
+        const telegramUrl = `https://api.telegram.org/bot${token}/sendMessage`
+        const textToSend = message || "🔔 Test notification from NodeFlow Workflow Orchestrator!\n\nYour Telegram Bot connection is live and working perfectly."
+        
+        const testRes = await fetch(telegramUrl, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+                chat_id: String(chatId).trim(),
+                text: textToSend,
+            }),
+        })
+
+        const data = await testRes.json() as any
+        if (!data.ok) {
+            res.status(400).json({ success: false, message: data.description || "Telegram notification failed." })
+            return
+        }
+
+        res.json({ success: true, message: "Test notification sent successfully to your Telegram!", data: data.result })
+    } catch (err: any) {
+        console.error("POST /telegram/test error:", err.message)
+        res.status(500).json({ success: false, message: err.message })
+    }
+})
+
+app.get('/workflows/:id/live', (req, res) => {
+    const workflowId = String(req.params.id ?? '')
+    res.setHeader('Content-Type', 'text/event-stream')
+    res.setHeader('Cache-Control', 'no-cache')
+    res.setHeader('Connection', 'keep-alive')
+    res.flushHeaders?.()
+
+    res.write(`data: ${JSON.stringify({ type: 'connected', workflowId, timestamp: Date.now() })}\n\n`)
+
+    const unsubscribe = addSubscriber(workflowId, res)
+
+    req.on('close', () => {
+        unsubscribe()
+    })
+})
+
 app.post('/workflows/execute', Auth, async (req,res)=>{
     const { nodes, edges, input, credentials } = req.body as {
         nodes?: WorkflowNode[];
@@ -567,6 +669,7 @@ app.post('/workflows/execute', Auth, async (req,res)=>{
                     geminiApiKey: userCred.geminiApiKey || "",
                     groqApiKey: userCred.groqApiKey || "",
                     telegramBotToken: userCred.telegramBotToken || "",
+                    telegramChatId: userCred.telegramChatId || "",
                     notionApiKey: userCred.notionApiKey || "",
                     notionDatabaseId: userCred.notionDatabaseId || "",
                     mongoUri: userCred.mongoUri || "",
